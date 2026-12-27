@@ -256,3 +256,168 @@ Protocol-specific fields such as APS/ZCL clusters remain NULL for MAC-only
 frames. Frame timestamps are stored as Unix seconds, including ISO-formatted
 TShark timestamps. Existing historical rows are not rewritten; use a new
 database file for a clean comparison after installing this update.
+
+
+### Cross-layer device aggregation
+
+WPAN short addresses (`src_mac16` / `dst_mac16`) and Zigbee NWK addresses
+(`src_nwk` / `dst_nwk`) now resolve to the same canonical 16-bit address when
+both are present in the device map. The resolver prefers the NWK field when
+available and falls back to the WPAN short address for MAC-only frames.
+
+For a uniquely identified network, each endpoint receives a stable
+`device_key` composed of EPID, PAN ID, and the canonical 16-bit address.
+SQLite stores this key in `src_device_key` / `dst_device_key`; source-device
+statistics group by this key, so WPAN-only and NWK packets contribute to one
+device total. `src_nwk`, `src_mac16`, and `src_address_layer` remain separate
+for protocol-layer diagnostics. The JSONL `resolution.source` and
+`resolution.destination` objects include `device_key` and `canonical_nwk`.
+
+Aggregation is deliberately disabled when the PAN maps to multiple EPIDs,
+or when the endpoint cannot be attributed to a uniquely identified network.
+This prevents accidental merging of identical short addresses across
+different Zigbee networks. New SQLite columns are added automatically;
+historical rows are not retroactively re-resolved, so use a fresh database
+to compare complete totals after this update.
+
+
+## Milestone 3 — FastAPI / WebSocket live dashboard API
+
+This milestone adds a read-only HTTP/WebSocket service over the existing SQLite
+statistics database. **It does not start `whsniff`, TShark, or another capture.**
+Keep the existing capture supervisor running in one terminal; run the API in a
+second terminal.
+
+### Install dashboard dependencies
+
+From the project directory:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dashboard.txt
+```
+
+### Start the capture supervisor
+
+Use the same command you already validated, for example:
+
+```bash
+python3 backend/capture.py \
+  --channel 11 \
+  --device-map data/zigbee_devices.tsv \
+  --database data/zigbee_monitor.sqlite3 \
+  --events-file data/events/session.jsonl
+```
+
+### Start the API (second terminal)
+
+```bash
+source .venv/bin/activate
+python3 backend/api.py \
+  --database data/zigbee_monitor.sqlite3 \
+  --host 127.0.0.1 \
+  --port 8000
+```
+
+Open `http://127.0.0.1:8000/docs` for the interactive API reference.
+
+### REST endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | API and database health |
+| `GET /api/status` | Capture state, current session, packet/error totals |
+| `GET /api/snapshot` | Initial dashboard state: status, networks, devices, recent packets |
+| `GET /api/networks` | Networks grouped by PAN ID and EPID |
+| `GET /api/devices?limit=100` | Device endpoint activity, with cross-layer totals |
+| `GET /api/packets?limit=100` | Latest packet records |
+| `GET /api/packets?limit=100&after_id=123` | Records with a larger database packet ID |
+| `GET /api/errors` | Malformed, truncated, expert and FCS-field-presence counts |
+| `WS /ws/live` | Live snapshot, packet messages and periodic status messages |
+
+### WebSocket message types
+
+On connect, `/ws/live` sends one message with `type: "snapshot"`. It then
+streams each new packet as `type: "packet"` and sends a `type: "status"`
+message approximately every two seconds. The browser should reconnect after a
+disconnect and use the fresh snapshot as its new baseline.
+
+Example browser client:
+
+```javascript
+const ws = new WebSocket("ws://127.0.0.1:8000/ws/live");
+
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+
+  if (message.type === "snapshot") {
+    // Replace dashboard state with message.status, message.networks,
+    // message.devices and message.recent_packets.
+  } else if (message.type === "packet") {
+    // Append message.packet; keep the UI list bounded.
+  } else if (message.type === "status") {
+    // Replace status cards and counters.
+  }
+};
+
+ws.onclose = () => {
+  // Reconnect with exponential backoff in the browser application.
+};
+```
+
+The API opens SQLite in read-only mode. SQLite WAL allows the capture process
+to keep writing while the API reads committed records. Packet messages are
+tailed by monotonically increasing database row ID. Device totals combine
+source and destination endpoint appearances and retain separate NWK and
+WPAN-short packet counts.
+
+**FCS note:** `fcs_status_present` means the capture/database contains an FCS
+status field; it is not itself a count of invalid checksums. The API does not
+claim checksum validity where the capture source does not provide it.
+
+For access from another machine on a trusted LAN, use `--host 0.0.0.0` and
+restrict access with your firewall. This first API milestone has no user
+authentication or TLS and should not be exposed directly to the public internet.
+
+### Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+
+### Error statistics: interpretation and limitations
+
+The current `GET /api/errors` and `/api/status` responses expose these counters:
+
+| Field | Meaning | Important limitation |
+|---|---|---|
+| `malformed` | Packets flagged by the analyzer as malformed. | This is a protocol/dissector indication; it does not by itself prove a radio reception problem. |
+| `truncated` | Packets flagged as truncated. | May indicate incomplete capture data or a frame shorter than expected. |
+| `expert` | Packets for which Wireshark/TShark exposed expert information. | Expert information includes warnings and notes; it is not necessarily a fatal decoding error. |
+| `fcs_status_present` | Packets for which an FCS status value was recorded. | This counts presence of an FCS status, **not invalid FCS values** and not successful checksum validations. |
+
+For dashboard interpretation, it is useful to think in three groups:
+
+1. **Capture health** — packet loss/drops and truncation. The current API does not yet expose a capture-drop counter; do not infer one from packet totals.
+2. **Frame integrity** — valid, invalid, or unavailable FCS. The current API only reports whether an FCS status value is present. It does not yet split valid and invalid FCS counts.
+3. **Protocol analysis** — malformed packets and expert information. These describe what the dissector/analyzer observed, not necessarily a radio fault.
+
+A statistic should be shown as `0` only when it was measured and its count is zero. If the capture source or current database schema does not provide the underlying measurement, show **N/A / Not available**, not zero. In particular, do not interpret `fcs_status_present = 0` as “zero bad checksums”; it means no FCS status values were recorded.
+
+### Milestone 4 — Browser dashboard UI
+
+The `frontend/` directory contains a Vite + React + TypeScript dashboard. It connects to the existing API over HTTP and `/ws/live`; it does not launch or control the capture process.
+
+### Start the browser UI (third terminal)
+
+Install Node.js 18+ first, then:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite (normally `http://127.0.0.1:5173`). Keep the capture supervisor and FastAPI service running in their own terminals. For configuration and production-build instructions, see `frontend/README.md`.

@@ -118,5 +118,40 @@ class AnalyzerTests(unittest.TestCase):
         self.assertIsNone(result["aps_cluster"])
 
 
+
+    def test_cross_layer_device_aggregation(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "devices.tsv"
+            path.write_text("\t".join(["00124b0000000001", "1a62", "d5e0", "Kitchen Sensor"]) + "\n", encoding="utf-8")
+            resolver = DeviceResolver(path)
+            wpan = {"pan_id": 0x1A62, "src_nwk": None, "src_mac16": 0xD5E0,
+                    "dst_nwk": None, "dst_mac16": None}
+            nwk = {"pan_id": 0x1A62, "src_nwk": 0xD5E0, "src_mac16": 0xD5E0,
+                   "dst_nwk": None, "dst_mac16": None}
+            rw = resolver.resolve_packet(wpan)
+            rn = resolver.resolve_packet(nwk)
+            self.assertEqual(rw["source"]["device_key"], rn["source"]["device_key"])
+            self.assertEqual(rw["source"]["address_layer"], "wpan_short")
+            self.assertEqual(rn["source"]["address_layer"], "nwk")
+
+            store = StatsStore(Path(td) / "stats.sqlite", 11, Path("session.pcap"), path)
+            base = {
+                "timestamp": 1.0, "frame_number": 1, "frame_length": 20,
+                "channel": 11, "pan_id": 0x1A62, "protocols": "wpan",
+                "nwk_frame_type": None, "aps_cluster": None, "zcl_cluster": None,
+                "src_nwk": None, "src_mac16": 0xD5E0, "dst_nwk": None, "dst_mac16": None,
+                "lqi": None, "rssi": None, "fcs_status": None, "has_expert_info": False,
+                "is_truncated": False, "is_malformed": False,
+            }
+            store.add(base, rw)
+            store.add(dict(base, frame_number=2, protocols="wpan:zigbee_nwk", src_nwk=0xD5E0), rn)
+            top = store.snapshot()["top_sources"]
+            self.assertEqual(len(top), 1)
+            self.assertEqual(top[0]["packets"], 2)
+            self.assertEqual(top[0]["nwk_packets"], 1)
+            self.assertEqual(top[0]["wpan_short_packets"], 1)
+            store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

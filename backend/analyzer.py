@@ -239,17 +239,23 @@ class DeviceResolver:
 
         def endpoint(nwk_key: str, mac_key: str) -> dict:
             nwk = packet.get(nwk_key)
-            if nwk is not None:
-                result = self.resolve(pan, nwk)
-                result["address_layer"] = "nwk"
-                return result
             short = packet.get(mac_key)
-            if short is not None:
-                result = self.resolve(pan, short)
-                result["address_layer"] = "wpan_short"
-                return result
-            result = self.resolve(pan, None)
-            result["address_layer"] = None
+            # The short MAC address in an 802.15.4 header is the same
+            # 16-bit network address used by the Zigbee NWK layer in this
+            # capture. Prefer NWK when present, otherwise use WPAN short.
+            address = nwk if nwk is not None else short
+            layer = "nwk" if nwk is not None else ("wpan_short" if short is not None else None)
+            result = self.resolve(pan, address)
+            result["address_layer"] = layer
+            result["canonical_nwk"] = address
+            # Only create a stable identity when the PAN maps to exactly one
+            # EPID. Never merge devices across ambiguous/foreign networks.
+            if result.get("epid") and address is not None and result["status"] in (
+                "known", "unknown_device", "ambiguous_device"
+            ):
+                result["device_key"] = f'{result["epid"]}:{pan:04x}:{address:04x}'
+            else:
+                result["device_key"] = None
             return result
 
         return {
@@ -270,8 +276,8 @@ CREATE TABLE IF NOT EXISTS packets (
   timestamp REAL NOT NULL, frame_number INTEGER, channel INTEGER NOT NULL,
   pan_id INTEGER, epid TEXT, frame_length INTEGER, protocols TEXT,
   nwk_frame_type TEXT, aps_cluster TEXT, zcl_cluster TEXT,
-  src_nwk INTEGER, src_mac16 INTEGER, src_address_layer TEXT, src_status TEXT, src_name TEXT,
-  dst_nwk INTEGER, dst_mac16 INTEGER, dst_address_layer TEXT, dst_status TEXT, dst_name TEXT,
+  src_nwk INTEGER, src_mac16 INTEGER, src_address_layer TEXT, src_device_key TEXT, src_status TEXT, src_name TEXT,
+  dst_nwk INTEGER, dst_mac16 INTEGER, dst_address_layer TEXT, dst_device_key TEXT, dst_status TEXT, dst_name TEXT,
   lqi INTEGER, rssi TEXT, fcs_status TEXT,
   has_expert_info INTEGER NOT NULL, is_truncated INTEGER NOT NULL,
   is_malformed INTEGER NOT NULL
@@ -293,6 +299,8 @@ class StatsStore:
         self._ensure_column("dst_mac16", "INTEGER")
         self._ensure_column("src_address_layer", "TEXT")
         self._ensure_column("dst_address_layer", "TEXT")
+        self._ensure_column("src_device_key", "TEXT")
+        self._ensure_column("dst_device_key", "TEXT")
         self.db.execute(
             "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path) VALUES (?,?,?,?)",
             (time.time(), channel, str(pcap_path), str(map_path) if map_path else None),
@@ -315,17 +323,17 @@ class StatsStore:
         self.db.execute(
             """INSERT INTO packets (
               session_id,timestamp,frame_number,channel,pan_id,epid,frame_length,protocols,
-              nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,
-              src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_status,dst_name,
+              nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
+              src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
               lqi,rssi,fcs_status,has_expert_info,is_truncated,is_malformed
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],
                 packet["nwk_frame_type"], packet["aps_cluster"], packet["zcl_cluster"],
-                packet["src_nwk"], packet["src_mac16"], src.get("address_layer"),
+                packet["src_nwk"], packet["src_mac16"], src.get("address_layer"), src.get("device_key"),
                 src["status"], src["name"], packet["dst_nwk"], packet["dst_mac16"],
-                dst.get("address_layer"), dst["status"], dst["name"],
+                dst.get("address_layer"), dst.get("device_key"), dst["status"], dst["name"],
                 packet["lqi"], packet["rssi"], packet["fcs_status"], int(packet["has_expert_info"]),
                 int(packet["is_truncated"]), int(packet["is_malformed"]),
             ),
@@ -376,9 +384,15 @@ class StatsStore:
             (self.session_id,),
         ).fetchall()
         devices = self.db.execute(
-            """SELECT src_nwk,src_name,src_status,COUNT(*) FROM packets
-               WHERE session_id=? AND src_nwk IS NOT NULL
-               GROUP BY src_nwk,src_name,src_status ORDER BY COUNT(*) DESC LIMIT 10""",
+            """SELECT src_device_key,
+                      COALESCE(src_nwk,src_mac16),src_name,src_status,
+                      COUNT(*),
+                      SUM(CASE WHEN src_address_layer='nwk' THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN src_address_layer='wpan_short' THEN 1 ELSE 0 END)
+               FROM packets
+               WHERE session_id=? AND src_device_key IS NOT NULL
+               GROUP BY src_device_key,src_name,src_status
+               ORDER BY COUNT(*) DESC LIMIT 10""",
             (self.session_id,),
         ).fetchall()
         return {
@@ -398,7 +412,9 @@ class StatsStore:
                 {"pan_id": row[0], "epid": row[1], "packets": row[2]} for row in networks
             ],
             "top_sources": [
-                {"nwk": row[0], "name": row[1], "status": row[2], "packets": row[3]}
+                {"device_key": row[0], "address": row[1], "name": row[2],
+                 "status": row[3], "packets": row[4],
+                 "nwk_packets": row[5], "wpan_short_packets": row[6]}
                 for row in devices
             ],
             "errors": {
