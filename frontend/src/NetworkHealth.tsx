@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
+import HealthTrend, { type Timeline } from "./HealthTrend";
 
 type Session={id:number;started_at:number;ended_at:number|null;channel:number};
 type Flag="poor_link"|"frequent_routes"|"retransmissions";
@@ -16,7 +17,7 @@ type Summary={devices:number;flagged_devices:number;poor_devices:number;route_de
 type Network=Summary&{id:string;name:string;pan_id:number;epid:string};
 type Result={session_id:number|null;session:Session|null;window_start:number;window_end:number;window_seconds:number;quality_mode:QualityMode;
   thresholds:{changes:number;retry_pct:number;min_retry_frames:number;retry_window_seconds:number};summary:Summary;
-  networks:Network[];devices:Device[];retry_schema_available:boolean;window_packets:number;incorrect_fcs_packets:number};
+  networks:Network[];devices:Device[];timeline?:Timeline;retry_schema_available:boolean;window_packets:number;incorrect_fcs_packets:number};
 type Filter="all"|"flagged"|"limited"|Flag;
 type Sort="attention"|"quality"|"routes"|"retry_rate"|"retry_count"|"name";
 
@@ -44,7 +45,11 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
   const [filter,setFilter]=useState<Filter>("all"),[sort,setSort]=useState<Sort>("attention"),[search,setSearch]=useState("");
   const [latest,setLatest]=useState<{key:string;data:Result}|null>(null),[error,setError]=useState(""),[catalogError,setCatalogError]=useState("");
   const [page,setPage]=useState(0);
+  const [primary,setPrimary]=useState(""),[secondary,setSecondary]=useState(""),[bin,setBin]=useState(0);
   const sid=session||liveSessionId;
+  const chooseNetwork=(key:string)=>{setNetwork(key);setPrimary("");setSecondary("");};
+  const choosePrimary=(key:string)=>{setPrimary(key);if(!key||key===secondary)setSecondary("");};
+  useEffect(()=>{setPrimary("");setSecondary("");},[sid]);
   useEffect(()=>{
     let alive=true,timer:number|undefined;const abort=new AbortController();
     async function load(){
@@ -58,9 +63,10 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
   },[api,liveSessionId]);
   const query=useMemo(()=>{
-    const p=new URLSearchParams({window_seconds:String(seconds),quality_mode:quality,change_threshold:String(changes),retry_threshold_pct:String(retryRate),min_retry_frames:String(minFrames)});
+    const p=new URLSearchParams({window_seconds:String(seconds),quality_mode:quality,change_threshold:String(changes),retry_threshold_pct:String(retryRate),min_retry_frames:String(minFrames),include_timeline:"true",timeline_bin_seconds:String(bin)});
+    if(primary)p.set("timeline_devices",[primary,secondary].filter(Boolean).join(","));
     if(sid)p.set("session_id",String(sid));return p.toString();
-  },[seconds,quality,changes,retryRate,minFrames,sid]);
+  },[seconds,quality,changes,retryRate,minFrames,sid,primary,secondary,bin]);
   const data=latest?.key===query?latest.data:null;
   const options=latest?.data.networks||[];
   useEffect(()=>{
@@ -88,12 +94,12 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
   useEffect(()=>setPage(0),[query,network,filter,sort,search]);
   const pages=Math.max(1,Math.ceil(rows.length/30)),activePage=Math.min(page,pages-1);
   const open=(d:Device,peer?:number)=>onOpenHistory(d.device_key,peer,seconds,session||undefined);
-  const reset=()=>{setSession(0);setSeconds(900);setNetwork("");setQuality("auto");setChanges(3);setRetryRate(10);setMinFrames(20);setFilter("all");setSort("attention");setSearch("");};
+  const reset=()=>{setSession(0);setSeconds(900);chooseNetwork("");setBin(0);setQuality("auto");setChanges(3);setRetryRate(10);setMinFrames(20);setFilter("all");setSort("attention");setSearch("");};
   return <section className="panel communication-panel network-health" id="network-health">
     <div className="panel-head"><h2>Network health overview</h2><p>Devices needing attention across coordinators · based on passive capture evidence</p></div>
     <div className="communication-controls">
-      <label className="communication-grow">Capture session<select aria-label="Health capture session" value={session} onChange={e=>{setSession(Number(e.target.value));setNetwork("");}}><option value={0}>Latest capture</option>{sessions.map(s=><option value={s.id} key={s.id}>{sessionName(s)}</option>)}</select></label>
-      <label className="communication-grow">Network<select aria-label="Health network" value={network} onChange={e=>setNetwork(e.target.value)}><option value="">All coordinators</option>{network&&!options.some(n=>n.id===network)&&<option value={network}>{network}</option>}{options.map(n=><option value={n.id} key={n.id}>{n.name} · PAN {hex(n.pan_id)}</option>)}</select></label>
+      <label className="communication-grow">Capture session<select aria-label="Health capture session" value={session} onChange={e=>{setSession(Number(e.target.value));chooseNetwork("");}}><option value={0}>Latest capture</option>{sessions.map(s=><option value={s.id} key={s.id}>{sessionName(s)}</option>)}</select></label>
+      <label className="communication-grow">Network<select aria-label="Health network" value={network} onChange={e=>chooseNetwork(e.target.value)}><option value="">All coordinators</option>{network&&!options.some(n=>n.id===network)&&<option value={network}>{network}</option>}{options.map(n=><option value={n.id} key={n.id}>{n.name} · PAN {hex(n.pan_id)}</option>)}</select></label>
       <label>Time range<select aria-label="Health time range" value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>{[[900,"Last 15 minutes"],[3600,"Last hour"],[21600,"Last 6 hours"],[86400,"Last 24 hours"],[0,"Entire session"]].map(([n,s])=><option value={n} key={n}>{s}</option>)}</select></label>
       <label>Quality evidence<select aria-label="Health quality metric" value={quality} onChange={e=>setQuality(e.target.value as QualityMode)}><option value="auto">Auto: reported LQI / cost</option><option value="neighbor_lqi">Reported neighbor LQI</option><option value="cost">Reported link cost</option></select></label>
     </div>
@@ -119,13 +125,18 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
       {(!data.retry_schema_available||!data.summary.mac_header_frames)&&<div className="graph-limit-note">MAC retry identifiers are not recorded in this window. Restart the upgraded capture supervisor to collect them. Older sessions retain quality and routing history; retry statistics remain unavailable.</div>}
       {data.summary.mac_header_frames>0&&data.summary.retry_eligible===0&&<div className="graph-limit-note">MAC headers are present, but none meet the retry detector's eligibility rules (addressed unicast data/command, ACK requested, sequence number and valid FCS).</div>}
       <div className="graph-list-head"><h3>By coordinator</h3><span>Click a network to filter devices · categories can overlap</span></div>
-      {data.networks.length?<div className="health-network-grid">{data.networks.map(n=><button aria-pressed={network===n.id} className={"health-network-card"+(network===n.id?" active":"")} key={n.id} onClick={()=>setNetwork(old=>old===n.id?"":n.id)}>
+      {data.networks.length?<div className="health-network-grid">{data.networks.map(n=><button aria-pressed={network===n.id} className={"health-network-card"+(network===n.id?" active":"")} key={n.id} onClick={()=>chooseNetwork(network===n.id?"":n.id)}>
         <div className="health-network-title"><strong>{n.name}</strong><small>PAN {hex(n.pan_id)} · {n.epid}</small></div>
         <div className="health-network-score"><b className={n.flagged_devices?"health-warn":""}>{n.flagged_devices}</b><span> / {n.devices} flagged</span></div>
         <div className="health-network-track"><i style={{width:`${n.devices?100*n.flagged_devices/n.devices:0}%`}}/></div>
         <div className="health-network-counts"><span><i className="health-dot poor"/>Poor links <b>{n.poor_devices}</b></span><span><i className="health-dot routes"/>Route changes <b>{n.route_devices}</b></span><span><i className="health-dot repeat"/>MAC repeats <b>{n.retry_covered_devices?n.retry_devices:"—"}</b></span></div>
         <small>{n.limited_devices} / {n.devices} with limited evidence · {n.retry_pct==null?"Repeat rate N/A":`${fmt(n.suspected_retries)}/${fmt(n.retry_eligible)} eligible repeats (${n.retry_pct}%)${n.retry_covered_devices?"":" · low sample"}`}</small>
       </button>)}</div>:<div className="empty">No resolved coordinator networks in this session.</div>}
+    </>}
+    <HealthTrend timeline={data?.timeline} networks={options} devices={latest?.data.devices||[]} network={network}
+      primary={primary} secondary={secondary} bin={bin} onPrimary={choosePrimary} onSecondary={setSecondary} onBin={setBin}
+      threshold={retryRate} sampleMinimum={minFrames} error={error||(!data?.timeline&&data?"Updated API required":"")}/>
+    {data&&<>
       <div className="graph-list-head"><h3>Device diagnostics</h3><span>{fmt(rows.length)} matching devices · {fmt(data.devices.length)} total</span></div>
       <div className="communication-controls health-filters">
         <label className="communication-grow">Find device<input aria-label="Search health devices" placeholder="Device, address, coordinator…" value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -140,7 +151,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
           <td>{d.route_comparisons>0?<><strong className={d.flags.includes("frequent_routes")?"health-warn":""}>{fmt(d.hop_changes)} hop · {fmt(d.advertised_changes)} path</strong><small className="subline">{fmt(d.route_changes.outgoing_next_hop)} out · {fmt(d.route_changes.incoming_last_hop)} in · {fmt(d.route_changes.forwarded_next_hop)} relay</small><small className="subline">{fmt(d.route_comparisons)} flow comparisons</small></>:<><span className="health-muted">N/A</span><small className="subline">No repeated flow observation</small></>}</td>
           <td>{d.retry_pct!=null?<><strong className={d.flags.includes("retransmissions")?"health-warn":""}>{d.retry_pct}%</strong><small className="subline">{fmt(d.suspected_retries)} / {fmt(d.retry_eligible)} eligible</small>{!d.coverage.retries&&<small className="subline">Below sample minimum</small>}{d.retry_top_peer&&<small className="subline">Most repeats: {d.retry_top_peer.name} ({d.retry_top_peer.count})</small>}</>:<><span className="health-muted">N/A</span><small className="subline">No eligible frames</small></>}<small className="subline">{fmt(d.observed_unicast_tx)} observed unicast TX</small></td>
           <td>{d.mean_sniffer_tx_lqi!=null?<><strong>{d.mean_sniffer_tx_lqi}</strong><small className="subline">{fmt(d.sniffer_tx_samples)} samples</small></>:<span className="health-muted">N/A</span>}</td>
-          <td><button className="graph-button" aria-label={`Open history for ${d.name}`} onClick={()=>open(d,d.worst_link?.peer_address??d.retry_top_peer?.address)}>History</button><small className="subline">{d.last_seen==null?"No observation":date(d.last_seen)}</small></td>
+          <td><button className="graph-button" aria-label={`Open history for ${d.name}`} onClick={()=>open(d,d.worst_link?.peer_address??d.retry_top_peer?.address)}>History</button><button className="graph-button health-trend-open" aria-label={`Open health trend for ${d.name}`} onClick={()=>{setPrimary(d.device_key);setSecondary("");document.getElementById("health-trends")?.scrollIntoView({behavior:"smooth",block:"start"});}}>Trend</button><small className="subline">{d.last_seen==null?"No observation":date(d.last_seen)}</small></td>
         </tr>)}
         {!rows.length&&<tr><td className="empty" colSpan={7}>No devices match these filters.</td></tr>}
       </tbody></table></div>

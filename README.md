@@ -1410,3 +1410,100 @@ The packet API also includes the four optional MAC fields, allowing diagnostic
 inspection of their availability without exposing decrypted payloads. Entire
 session queries over long captures may take longer; the default health
 window is 15 minutes.
+
+## Network health over time
+
+The **Network health overview** now includes three full-width, synchronized
+time plots. By default they compare all resolved coordinator networks; the
+Network filter narrows the plots to one EPID/PAN. Select a device in **Trend
+scope** to see its own data, or choose another device in **Compare with**.
+The **Trend** button in the device diagnostics table opens that device's
+health trend without changing the existing detailed History button.
+
+- **Suspected MAC retransmission rate:** repeats / eligible captured MAC
+  frames, as a percentage (not packet loss). Coordinator rates are weighted
+  by eligible transmissions, not averages of device percentages. The
+  repeat detector is unchanged and attributes repeats to the actual MAC
+  transmitter. Hollow markers indicate fewer than the selected minimum
+  eligible frames in that bucket. The dashed horizontal percentage is a
+  reference to the existing alert threshold; the overview still evaluates
+  alerts against the full selected window.
+- **Routing changes:** solid lines are observed next-hop, last-hop and
+  forwarding transitions; dashed lines are advertised source-route
+  transitions. Counts are attributed to devices exactly as in the overview.
+  Coordinator counts sum device transitions: an advertised path change can
+  be counted at both logical endpoints, and these are not unique repairs or
+  routing-table update events. A first observation of a flow is a baseline,
+  not a change. A bucket with comparisons but no changes shows zero; one
+  without comparisons is a gap.
+- **Poor reported links:** fraction of measured neighbor pairs considered
+  poor using the existing Auto / reported LQI / reported cost setting.
+  Each unordered peer pair counts once per network and once per incident
+  device. The latest valid report per reporter within each bucket is used
+  (worst measured direction; cost zero is unknown and LQI zero is valid).
+  It is not a percentage of every possible link or a composite health
+  score; missing link reports produce gaps. Sniffer reception LQI is not
+  used as network link quality.
+
+Use the capture session, time range and quality-filter controls above the
+overview. The trend refreshes with the overview every 15 seconds for the
+latest session; ended sessions selected explicitly are fixed at their
+recorded end time. The automatic bucket size targets at most 300 intervals;
+choose 30 s, 1 min, 5 min, 15 min or 1 h explicitly if desired. Long windows
+automatically increase overly fine resolutions. Buckets are aligned to Unix
+epoch time, with potentially partial first/last intervals. Hover for the
+actual bucket range and count denominators; the shared zoom slider zooms all
+three plots together, and Reset zoom restores the full selected period.
+
+The analyzer retains retry and route comparison state across bucket
+boundaries inside the selected window: the later frame or observation
+determines the bucket for a repeat/change. No state is carried across
+capture sessions or the beginning of the selected window, nor are missing
+quality samples interpolated. The data are evidence about the captured
+traffic, not a guarantee of how every Zigbee device behaves.
+
+### Health timeline API
+
+The existing /api/network-health endpoint is backward compatible.
+Opt in to time series with `include_timeline=true`:
+
+```text
+GET /api/network-health?window_seconds=3600&include_timeline=true&timeline_bin_seconds=60
+GET /api/network-health?window_seconds=0&session_id=1&include_timeline=true&timeline_devices=00124b0000000001:1a62:1111,00124b0000000001:1a62:2222
+```
+
+- `timeline_bin_seconds`: zero (default) chooses automatically; a positive
+  value (up to 86400) sets a requested minimum resolution in seconds.
+- `timeline_devices`: an optional comma-separated list of up to four full
+  EPID:PAN:NWK keys (case-insensitive), in addition to the coordinator
+  series. The browser allows comparing two devices at once. The endpoint
+  returns 422 for invalid or reserved device identities. An otherwise
+  valid requested key not present in the selected window/session is listed
+  in `missing_device_keys`.
+
+The optional `timeline` object includes `bucket_seconds` (effective size),
+`requested_bucket_seconds`, `window_start`, `window_end`, `buckets` (Unix
+seconds), `series` and `missing_device_keys`. Each series identifies its
+scope, EPID/PAN, name, and dense chronological points. Each point includes
+eligible/repeated MAC counts and percentage, sample coverage, hop and
+advertised comparisons and changes, measured/poor link counts and percentage.
+Unavailable percentages are JSON null. Route counts with zero comparisons
+must be treated as unavailable, not successful zero-change observations.
+
+The timeline piggybacks on the existing session-scoped, time-ordered health
+scan rather than issuing a new packet query for every device or bucket.
+Only selected devices get their own timeline arrays; network summaries
+remain available for every coordinator. Historical data is not rewritten.
+
+### Upgrading from network health overview
+
+There is no capture supervisor change or SQLite schema migration in this
+release. Keep your database, exported names and key configuration as-is.
+Copy the updated files and restart FastAPI and Vite (or rebuild the static
+frontend). Historical sessions with recorded MAC retry metadata support all
+three plots; sessions without that metadata still support routing and
+reported link quality, while retransmission data remains unavailable.
+The existing capture workflow, plugin, and ignore rules remain unchanged.
+
+Run regression tests with `python -m unittest discover -s tests -q` and
+the frontend production build with `cd frontend && npm run build`.

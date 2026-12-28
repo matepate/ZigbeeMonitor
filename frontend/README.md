@@ -151,3 +151,21 @@ fingerprint, so restart the upgraded capture supervisor to record these.
 Old capture sessions show N/A for retries. Missing evidence is explicitly
 limited, not healthy. See the root README for threshold semantics,
 calculation rules, API and limitations.
+
+## Network health timeline
+
+The Network health overview includes synchronized retransmission-rate,
+routing-change and poor-reported-link charts. Compare coordinator networks
+or choose one/two devices under Trend scope and Compare with. Choose a
+capture session, time range, reported quality metric and bucket resolution;
+the chart and overview use the same read-only API snapshot. The device
+diagnostics table provides a Trend shortcut. Hover for counts, drag the
+shared slider to zoom all three plots, or choose Reset zoom.
+
+Hollow retry markers mean insufficient eligible samples; gaps mean missing
+measurements/comparisons. Solid routing lines are observed hop transitions,
+dashed routing lines are advertised paths. Coordinator repeat rates are
+weighted by eligible frames and coordinator route totals sum per-device
+transitions, not unique repairs. Old captures without retry identifiers
+cannot reconstruct those rates. No capture restart is required when
+upgrading from the health overview; restart the API and frontend.

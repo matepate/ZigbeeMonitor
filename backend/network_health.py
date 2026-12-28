@@ -13,11 +13,13 @@ if __package__:
     from .device_history import _scoped, _snapshot_names, hop_observations, advertised_observations
     from .topology import topology_graph, valid_address
     from .topology_quality import VALID_TYPES
+    from .health_timeline import HealthTimeline
     from .retry_metadata import RETRY_COLUMNS, RETRY_WINDOW_SECONDS, retry_signature
 else:
     from device_history import _scoped, _snapshot_names, hop_observations, advertised_observations
     from topology import topology_graph, valid_address
     from topology_quality import VALID_TYPES
+    from health_timeline import HealthTimeline
     from retry_metadata import RETRY_COLUMNS, RETRY_WINDOW_SECONDS, retry_signature
 
 KINDS=("outgoing_next_hop","incoming_last_hop","forwarded_next_hop","advertised_route")
@@ -25,7 +27,9 @@ BAND_ORDER={"poor":0,"moderate":1,"good":2,"unknown":3}
 
 
 def network_health(db, session_id, start, end, *, quality_mode="auto",
-                   change_threshold=3, retry_threshold_pct=10.0, min_retry_frames=20):
+                   change_threshold=3, retry_threshold_pct=10.0, min_retry_frames=20,
+                   include_timeline=False, timeline_device_keys=(), timeline_bin_seconds=0):
+    timeline = HealthTimeline(start,end,quality_mode,min_retry_frames,timeline_device_keys,timeline_bin_seconds) if include_timeline else None
     # Reuse the exact current graph evidence and link-quality assessment, but
     # do not cap at the dashboard's visible link limit.
     graph=topology_graph(db,session_id,start,end,network_id=None,focus=None,
@@ -113,8 +117,12 @@ def network_health(db, session_id, start, end, *, quality_mode="auto",
         dev["route_observations"]+=1
         if last is None:
             dev["route_flows"]+=1
-        elif last!=path:
-            dev["route_changes"][kind]+=1
+        else:
+            changed = last!=path
+            if changed:
+                dev["route_changes"][kind]+=1
+            if timeline is not None:
+                timeline.route(dev["network_id"],dev["device_key"],ts,kind,changed)
         states[ident]=path
         dev["last_seen"]=max(dev["last_seen"] or 0,ts)
 
@@ -145,18 +153,23 @@ def network_health(db, session_id, start, end, *, quality_mode="auto",
                 if isinstance(r["lqi"],(int,float)) and 0<=r["lqi"]<=255:
                     tx["sniffer_tx_samples"]+=1
                     tx["sniffer_tx_sum"]+=r["lqi"]
-                if r["mac_frame_type"] is not None and r["mac_ack_request"] is not None and r["mac_seq"] is not None:
+                header = r["mac_frame_type"] is not None and r["mac_ack_request"] is not None and r["mac_seq"] is not None
+                if header:
                     tx["mac_header_frames"]+=1
+                repeat = False
                 sig=retry_signature(r)
                 if sig is not None:
                     tx["retry_eligible"]+=1
                     old=previous_tx.get(tx_id)
                     if old is not None and old[0]==sig and 0<=ts-old[1]<=RETRY_WINDOW_SECONDS:
+                        repeat = True
                         tx["suspected_retries"]+=1
                         tx["retry_peers"][md]=tx["retry_peers"].get(md,0)+1
                     previous_tx[tx_id]=(sig,ts)
                 else:
                     previous_tx.pop(tx_id,None)
+                if timeline is not None:
+                    timeline.transmission(tx["network_id"],tx_id,ts,header,sig is not None,repeat)
             else:
                 previous_tx.pop(tx_id,None)
         for who,kind,flow,path in hop_observations(r):
@@ -167,6 +180,8 @@ def network_health(db, session_id, start, end, *, quality_mode="auto",
             except (TypeError,ValueError):
                 continue
             if isinstance(meta,dict):
+                if timeline is not None:
+                    timeline.report(f"{epid}:{pan:04x}",epid,r,meta)
                 for who,kind,flow,path in advertised_observations(r,meta):
                     observe(epid,pan,who,kind,flow,path,ts)
 
@@ -217,7 +232,8 @@ def network_health(db, session_id, start, end, *, quality_mode="auto",
     for stats in [total,*nets.values()]:
         stats["retry_pct"]=round(100*stats["suspected_retries"]/stats["retry_eligible"],2) if stats["retry_eligible"] else None
     ranked=sorted(devices.values(),key=lambda d:(-len(d["flags"]),-d["poor_links"],-max(d["hop_changes"],d["advertised_changes"]),-d["suspected_retries"],d["name"].casefold(),d["device_key"]))
-    return {"window_start":start,"window_end":end,"quality_mode":quality_mode,
+    return {**({"timeline":timeline.finish(nets,devices)} if timeline is not None else {}),
+            "window_start":start,"window_end":end,"quality_mode":quality_mode,
             "thresholds":{"changes":change_threshold,"retry_pct":retry_threshold_pct,"min_retry_frames":min_retry_frames,"retry_window_seconds":RETRY_WINDOW_SECONDS},
             "retry_schema_available":set(RETRY_COLUMNS)<=cols,"window_packets":graph["window_packets"],
             "incorrect_fcs_packets":graph["incorrect_fcs_packets"],"summary":total,

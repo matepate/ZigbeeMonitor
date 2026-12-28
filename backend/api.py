@@ -313,7 +313,20 @@ class DashboardRepository:
 
     def network_health(self, window_seconds: int = 900, session_id: int | None = None,
                        quality_mode: str = "auto", change_threshold: int = 3,
-                       retry_threshold_pct: float = 10.0, min_retry_frames: int = 20) -> dict:
+                       retry_threshold_pct: float = 10.0, min_retry_frames: int = 20,
+                       include_timeline: bool = False, timeline_devices: str | None = None,
+                       timeline_bin_seconds: int = 0) -> dict:
+        keys = []
+        if timeline_devices:
+            try:
+                for key in timeline_devices.split(","):
+                    epid,pan,address=parse_device_key(key.strip())
+                    keys.append(f"{epid}:{pan:04x}:{address:04x}")
+                keys = list(dict.fromkeys(keys))
+                if len(keys) > 4:
+                    raise ValueError("Select at most 4 timeline devices")
+            except ValueError as exc:
+                raise HTTPException(422,str(exc)) from exc
         with closing(open_db(self.db_path)) as db:
             db.execute("BEGIN")
             session=self._history_session(db,session_id)
@@ -322,7 +335,8 @@ class DashboardRepository:
             start=min(end,max(begin,end-window_seconds) if window_seconds else begin)
             result=network_health(db,session["id"] if session else -1,start,end,quality_mode=quality_mode,
                                   change_threshold=change_threshold,retry_threshold_pct=retry_threshold_pct,
-                                  min_retry_frames=min_retry_frames)
+                                  min_retry_frames=min_retry_frames,include_timeline=include_timeline or bool(keys),
+                                  timeline_device_keys=keys,timeline_bin_seconds=timeline_bin_seconds)
             return {"session_id":session["id"] if session else None,"window_seconds":window_seconds,
                     "session":{k:v for k,v in session.items() if k!="now"} if session else None,**result}
 
@@ -499,9 +513,13 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
                                 quality_mode: str = Query("auto",pattern="^(auto|cost|neighbor_lqi)$"),
                                 change_threshold: int = Query(3,ge=1,le=10000),
                                 retry_threshold_pct: float = Query(10.0,gt=0,le=100),
-                                min_retry_frames: int = Query(20,ge=1,le=100000)):
+                                min_retry_frames: int = Query(20,ge=1,le=100000),
+                                include_timeline: bool = Query(False),
+                                timeline_devices: str | None = Query(None,max_length=512),
+                                timeline_bin_seconds: int = Query(0,ge=0,le=86400)):
         return repo.network_health(window_seconds,session_id,quality_mode,
-                                   change_threshold,retry_threshold_pct,min_retry_frames)
+                                   change_threshold,retry_threshold_pct,min_retry_frames,
+                                   include_timeline,timeline_devices,timeline_bin_seconds)
 
     @app.get("/api/airtime")
     def airtime(window_seconds: int = Query(60, ge=10, le=3600)):

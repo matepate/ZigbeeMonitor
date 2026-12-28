@@ -101,3 +101,13 @@
 .health-flags{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}
 .health-flag.poor_link{color:#ed8282;border-color:#76494e}.health-flag.frequent_routes{color:#e1b45c;border-color:#816334}.health-flag.retransmissions{color:#c7b1ee;border-color:#665785}
 .health-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:11px;color:#91a4b7;margin:9px 0}.health-pagination button:disabled{opacity:.42;cursor:not-allowed}
+
+/* Health timeline uses the same full-width evidence-first dashboard styling. */
+.health-trend{margin:20px 0 16px;min-width:0;scroll-margin-top:12px}
+.health-trend-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;margin:8px 0;color:#a6bbc9;font-size:11px}
+.health-trend-key{padding:0 12px;justify-content:flex-start}
+.health-trend-legend{display:flex;flex-wrap:wrap;gap:8px 18px;padding:12px 12px 4px;color:#e8eef3;font-size:12px}
+.health-trend-legend span{display:inline-flex;align-items:center;gap:6px;overflow-wrap:anywhere;min-width:0}
+.health-trend-legend i{width:9px;height:9px;min-width:9px;border-radius:50%}
+.health-trend-missing{margin:4px 12px 0;color:#91a4b7;font-size:11px}
+.health-trend-open{margin-top:5px;display:block}
