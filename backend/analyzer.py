@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+if __package__:
+    from .message_types import MESSAGE_COLUMNS, classify_message
+    from .topology_metadata import extract_topology
+else:
+    from message_types import MESSAGE_COLUMNS, classify_message
+    from topology_metadata import extract_topology
 
 SPECIAL_NWK = {
     0xFFFB: "Broadcast to low-power routers",
@@ -136,6 +144,8 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
         ))
 
     return {
+        **classify_message(layers),
+        "topology_metadata": extract_topology(layers, parse_int),
         "timestamp": timestamp if timestamp is not None else time.time(),
         "frame_number": parse_int(get_field(layers, "frame_frame_number", "frame.number")),
         "frame_length": frame_len,
@@ -170,8 +180,10 @@ class DeviceResolver:
     def __init__(self, map_path: Path | None):
         self.networks_by_pan = defaultdict(set)
         self.names = defaultdict(list)
+        self.device_types = defaultdict(set)
         if map_path:
             self.load(map_path)
+            self.load_types(Path(str(map_path) + ".types.tsv"))
 
     @staticmethod
     def parse_hex(value: str, bits: int) -> int:
@@ -199,6 +211,28 @@ class DeviceResolver:
                     raise ValueError(f"{path}:{line_no}: {exc}") from exc
                 self.networks_by_pan[pan].add(epid)
                 self.names[(epid, pan, nwk)].append(name.strip())
+
+    def load_types(self, path: Path) -> None:
+        """Optional companion file; the Wireshark name map is unchanged."""
+        if not path.is_file():
+            return
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            for line_no, row in enumerate(csv.reader(handle, delimiter="\t"), 1):
+                if not row:
+                    continue
+                try:
+                    epid, pan, nwk, value = row
+                    epid = epid.strip().lower().removeprefix("0x")
+                    key = (epid, self.parse_hex(pan,16), self.parse_hex(nwk,16))
+                    kind = re.sub(r"[ _-]", "", value.lower().strip())
+                    if kind not in ("coordinator", "router", "enddevice"):
+                        raise ValueError("unrecognized device type")
+                    # Do not let a stale sidecar add devices/networks to the
+                    # existing map. A new export should use the current names.
+                    if key in self.names:
+                        self.device_types[key].add("end_device" if kind=="enddevice" else kind)
+                except ValueError as exc:
+                    raise ValueError(f"{path}:{line_no}: {exc}") from exc
 
     def resolve(self, pan_id: int | None, nwk: int | None) -> dict:
         if nwk is None:
@@ -235,7 +269,14 @@ class DeviceResolver:
         elif len(epids) > 1:
             network = {"status": "ambiguous_network", "name": None, "epid": None, "pan_id": pan}
         else:
-            network = {"status": "known", "name": None, "epid": next(iter(epids)), "pan_id": pan}
+            coordinator_epid = next(iter(epids))
+            coordinator_names = sorted(set(self.names.get((coordinator_epid, pan, 0x0000), [])))
+            coordinator_name = " | ".join(coordinator_names) if coordinator_names else None
+            network = {
+                "status": "known", "name": coordinator_name,
+                "coordinator_name": coordinator_name,
+                "epid": coordinator_epid, "pan_id": pan,
+            }
 
         def endpoint(nwk_key: str, mac_key: str) -> dict:
             nwk = packet.get(nwk_key)
@@ -271,6 +312,16 @@ CREATE TABLE IF NOT EXISTS capture_sessions (
   id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL,
   channel INTEGER NOT NULL, pcap_path TEXT, device_map_path TEXT
 );
+CREATE TABLE IF NOT EXISTS topology_device_names (
+  session_id INTEGER NOT NULL REFERENCES capture_sessions(id),
+  epid TEXT NOT NULL, pan_id INTEGER NOT NULL, address INTEGER NOT NULL, name TEXT, status TEXT NOT NULL,
+  PRIMARY KEY(session_id,epid,pan_id,address)
+);
+CREATE TABLE IF NOT EXISTS topology_device_types (
+  session_id INTEGER NOT NULL REFERENCES capture_sessions(id),
+  epid TEXT NOT NULL, pan_id INTEGER NOT NULL, address INTEGER NOT NULL, device_type TEXT NOT NULL,
+  PRIMARY KEY(session_id,epid,pan_id,address,device_type)
+);
 CREATE TABLE IF NOT EXISTS packets (
   id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES capture_sessions(id),
   timestamp REAL NOT NULL, frame_number INTEGER, channel INTEGER NOT NULL,
@@ -278,7 +329,7 @@ CREATE TABLE IF NOT EXISTS packets (
   nwk_frame_type TEXT, aps_cluster TEXT, zcl_cluster TEXT,
   src_nwk INTEGER, src_mac16 INTEGER, src_address_layer TEXT, src_device_key TEXT, src_status TEXT, src_name TEXT,
   dst_nwk INTEGER, dst_mac16 INTEGER, dst_address_layer TEXT, dst_device_key TEXT, dst_status TEXT, dst_name TEXT,
-  lqi INTEGER, rssi TEXT, fcs_status TEXT,
+  lqi INTEGER, rssi TEXT, fcs_status TEXT, coordinator_name TEXT,
   has_expert_info INTEGER NOT NULL, is_truncated INTEGER NOT NULL,
   is_malformed INTEGER NOT NULL
 );
@@ -287,11 +338,12 @@ CREATE INDEX IF NOT EXISTS idx_packets_pan_time ON packets(pan_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_packets_src_time ON packets(src_nwk, timestamp);
 CREATE INDEX IF NOT EXISTS idx_packets_dst_time ON packets(dst_nwk, timestamp);
 CREATE INDEX IF NOT EXISTS idx_packets_session ON packets(session_id);
+CREATE INDEX IF NOT EXISTS idx_packets_session_timestamp ON packets(session_id,timestamp);
 """
 
 
 class StatsStore:
-    def __init__(self, db_path: Path, channel: int, pcap_path: Path, map_path: Path | None):
+    def __init__(self, db_path: Path, channel: int, pcap_path: Path, map_path: Path | None, resolver: DeviceResolver | None = None):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(db_path))
         self.db.executescript(SCHEMA)
@@ -301,11 +353,31 @@ class StatsStore:
         self._ensure_column("dst_address_layer", "TEXT")
         self._ensure_column("src_device_key", "TEXT")
         self._ensure_column("dst_device_key", "TEXT")
+        self._ensure_column("coordinator_name", "TEXT")
+        self._ensure_column("src_pan_id", "INTEGER")
+        self._ensure_column("dst_pan_id", "INTEGER")
+        self._ensure_column("topology_metadata", "TEXT")
+        for column, sql_type in MESSAGE_COLUMNS.items():
+            self._ensure_column(column, sql_type)
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_src_key ON packets(session_id,src_device_key,timestamp)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_dst_key ON packets(session_id,dst_device_key,timestamp)")
         self.db.execute(
             "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path) VALUES (?,?,?,?)",
             (time.time(), channel, str(pcap_path), str(map_path) if map_path else None),
         )
         self.session_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        # Freeze the device map for this capture. MAC relay names and addresses
+        # advertised only in routing reports may never appear as NWK endpoints.
+        resolver = resolver if resolver is not None else DeviceResolver(map_path)
+        self.db.executemany("INSERT INTO topology_device_names VALUES (?,?,?,?,?,?)",
+            ((self.session_id, epid, pan, address, result["name"], result["status"])
+             for (epid, pan, address) in resolver.names
+             if (result := resolver.resolve(pan, address))["epid"] == epid))
+        self.db.executemany("INSERT INTO topology_device_types VALUES (?,?,?,?,?)",
+            ((self.session_id, epid, pan, address, kind)
+             for (epid, pan, address), kinds in resolver.device_types.items()
+             if resolver.networks_by_pan[pan] == {epid}
+             for kind in sorted(kinds)))
         self.db.commit()
         self.counters = Counter()
 
@@ -321,12 +393,13 @@ class StatsStore:
         net, src, dst = resolved["network"], resolved["source"], resolved["destination"]
         epid = net.get("epid") or src.get("epid") or dst.get("epid")
         self.db.execute(
-            """INSERT INTO packets (
+            f"""INSERT INTO packets (
               session_id,timestamp,frame_number,channel,pan_id,epid,frame_length,protocols,
               nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
               src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
-              lqi,rssi,fcs_status,has_expert_info,is_truncated,is_malformed
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              lqi,rssi,fcs_status,coordinator_name,has_expert_info,is_truncated,is_malformed,
+              src_pan_id,dst_pan_id,topology_metadata,{",".join(MESSAGE_COLUMNS)}
+            ) VALUES ({",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS)))})""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],
@@ -334,8 +407,11 @@ class StatsStore:
                 packet["src_nwk"], packet["src_mac16"], src.get("address_layer"), src.get("device_key"),
                 src["status"], src["name"], packet["dst_nwk"], packet["dst_mac16"],
                 dst.get("address_layer"), dst.get("device_key"), dst["status"], dst["name"],
-                packet["lqi"], packet["rssi"], packet["fcs_status"], int(packet["has_expert_info"]),
+                packet["lqi"], packet["rssi"], packet["fcs_status"], net.get("coordinator_name") or net.get("name"), int(packet["has_expert_info"]),
                 int(packet["is_truncated"]), int(packet["is_malformed"]),
+                packet.get("src_pan_id"), packet.get("dst_pan_id"),
+                json.dumps(packet.get("topology_metadata") or {},separators=(",",":")),
+                *(packet.get(column) for column in MESSAGE_COLUMNS),
             ),
         )
         self.counters["packets"] += 1

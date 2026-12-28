@@ -18,7 +18,7 @@ npm run dev
 
 Open the URL printed by Vite (normally `http://127.0.0.1:5173`).
 
-The UI uses HTTP endpoints `/api/status`, `/api/networks`, `/api/devices`, and `/api/packets`, plus the `/ws/live` WebSocket. REST summaries refresh every five seconds; packet events are appended live from the WebSocket. The browser reconnects with exponential backoff and refreshes the REST state periodically.
+The UI uses HTTP endpoints `/api/status`, `/api/networks`, `/api/devices`, `/api/packets`, `/api/airtime`, and `/api/device-messages`, and `/api/communication`, plus the `/ws/live` WebSocket. REST summaries refresh every five seconds; packet events are appended live from the WebSocket. The browser reconnects with exponential backoff and refreshes the REST state periodically.
 
 ## API on another host
 
@@ -46,3 +46,78 @@ The static production bundle is written to `frontend/dist/`. Configure your web 
 - `fcs_status_present` means an FCS status value was recorded; it does not count invalid checksums.
 - Capture drops and separate valid/invalid/unavailable FCS totals are not currently provided by the API. The UI does not invent these values.
 - The activity chart summarizes the recent packet sample held in the browser, not a complete historical time-series query.
+
+## Device message details
+
+Click a device in Most active devices or use the selector in the new full-width
+panel. Choose a time range or the entire latest capture session, filter by
+direction and message/cluster, and inspect counts, source-attributed airtime,
+cluster distribution, frames/s and security evidence. The panel refreshes every
+five seconds. A capture restart with the upgraded analyzer is needed for
+classification of new packets; older rows remain preserved but unclassified.
+
+## Device communication graph
+
+The full-width graph groups devices by EPID/PAN and displays directional
+connections, weighted by captured frame counts. The default view shows the
+30 busiest links from the last five minutes. Choose a network, focus endpoint,
+message type, minimum link count, maximum number of links, time range and
+broadcast inclusion. Arrows label the observed frame count and dominant
+command; select counts-only or hidden labels to reduce clutter.
+
+Click a node to focus its connections, an arrow or table row to inspect
+counts by message type and cluster, and Source/Destination details to open
+the per-device panel. Zoom and pan the graph and reset the view when needed.
+The graph refreshes every five seconds using `/api/communication`; the
+existing API needs to be restarted after upgrading. No second capture process
+is needed.
+
+Separate broadcast groups do not imply delivery to every device. Logical
+NWK or MAC-only connections are not physical mesh routes. Unassigned and
+explicit bad-FCS frames are reported in the panel, not invented as links.
+
+## Zigbee routing topology
+
+The **Zigbee routing topology** panel retrieves `/api/topology` every ten
+seconds and displays directly observed unicast MAC hops as solid links and
+Link Status-only neighbor pairs as dashed lines. This is separate from the
+logical source/destination communication graph. Click a link for direction
+counts, forwarding observations, sniffer LQI and the latest reported neighbor
+costs. Source-route and Route Record metadata are displayed in a separate
+table, not turned into fictitious observed links. The default window is 15
+minutes, with network, endpoint and evidence filters and a bounded graph size.
+
+Restart the upgraded capture supervisor to collect decoded route metadata and
+snapshot device names. Historical captures still support observed MAC hops,
+but might lack additional routing fields. No additional capture process or
+active network probing is required. The passive graph cannot reconstruct all
+internal routing tables or prove delivery; its layout is not geographic.
+
+### Device types and link quality
+
+Topology node shapes represent coordinator, router, end device and unknown.
+Network colors remain on the nodes; tooltips and link details show the evidence
+for each classification. With the optional exported `.types.tsv` companion
+map, device types are snapshotted at capture startup. Decoded node descriptors,
+neighbor reports and actual forwarding provide additional evidence.
+
+Choose a link-color mode: Auto (reported neighbor LQI when present, otherwise
+router-reported cost), Reported link cost, Reported neighbor LQI, Sniffer LQI,
+or Network colors. Quality colors use the worst available direction and an
+asterisk marks single-direction coverage. Unknown measurements stay gray;
+sniffer LQI is not treated as actual device-to-device quality. The link table
+and selected-link panel show directional costs/LQI and source details. See the
+root README for export and upgrade commands.
+
+### Separate network charts and filters
+
+The default topology display is **Separate coordinators** with independent
+graph viewports and a separate link limit per EPID/PAN. Select one coordinator
+in the Network selector or switch to Combined topology. Device type filtering
+keeps connected peers by default; Both endpoints match selects only links with
+two matching endpoints. Link quality filtering uses the same good/moderate/
+poor/unknown bands as the selected quality metric, before limiting the links.
+The source-route table is not filtered by link quality. The updated exporter
+can place ioBroker's assigned name and model on separate node-label lines;
+the full label remains available in tooltips and link details. See the root
+README for the optional objects database export.

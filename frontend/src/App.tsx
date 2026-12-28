@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactECharts from "echarts-for-react";
+import DeviceMessages from "./DeviceMessages";
+import CommunicationGraph from "./CommunicationGraph";
+import RoutingTopology from "./RoutingTopology";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
@@ -13,20 +16,24 @@ export default function App() {
   const [networks, setNetworks] = useState<AnyRow[]>([]);
   const [devices, setDevices] = useState<AnyRow[]>([]);
   const [packets, setPackets] = useState<AnyRow[]>([]);
+  const [airtime, setAirtime] = useState<AnyRow>({});
   const [connected, setConnected] = useState(false);
   const [apiError, setApiError] = useState("");
   const [filter, setFilter] = useState("");
+  const [selectedDevice, setSelectedDevice] = useState("");
+  const openDevice = useCallback((key:string)=>{setSelectedDevice(key);document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}, []);
   const wsRef = useRef<WebSocket | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [s, n, d, p] = await Promise.all([
+      const [s, n, d, p, a] = await Promise.all([
         fetch(`${API}/api/status`).then(r => { if (!r.ok) throw new Error(`status ${r.status}`); return r.json(); }),
         fetch(`${API}/api/networks`).then(r => r.json()),
-        fetch(`${API}/api/devices?limit=100`).then(r => r.json()),
-        fetch(`${API}/api/packets?limit=100`).then(r => r.json())
+        fetch(`${API}/api/devices?limit=1000`).then(r => r.json()),
+        fetch(`${API}/api/packets?limit=100`).then(r => r.json()),
+        fetch(`${API}/api/airtime?window_seconds=60`).then(r => r.json())
       ]);
-      setStatus(s); setNetworks(n); setDevices(d); setPackets(p); setApiError("");
+      setStatus(s); setNetworks(n); setDevices(d); setPackets(p.slice().reverse()); setAirtime(a); setApiError("");
     } catch (e) { setApiError(e instanceof Error ? e.message : "API unavailable"); }
   }, []);
 
@@ -43,9 +50,9 @@ export default function App() {
           const m = JSON.parse(ev.data);
           if (m.type === "snapshot") {
             setStatus(m.status || {}); setNetworks(m.networks || []); setDevices(m.devices || []);
-            setPackets((m.recent_packets || []).slice().reverse());
+            setPackets((m.recent_packets || []).slice().reverse()); setAirtime(m.airtime || {});
           } else if (m.type === "packet" && m.packet) {
-            setPackets(old => [...old, m.packet].slice(-250));
+            setPackets(old => [...old.filter(p => p.id !== m.packet.id), m.packet].sort((a,b) => a.id-b.id).slice(-250));
           } else if (m.type === "status") setStatus(m.status || {});
           else if (m.type === "error") setApiError(m.message || "WebSocket error");
         } catch { /* ignore malformed transport messages */ }
@@ -60,10 +67,12 @@ export default function App() {
     return () => { alive = false; window.clearTimeout(timer); wsRef.current?.close(); };
   }, []);
 
+  const deviceChoices = useMemo(() => devices.filter(d=>typeof d.device_key === "string").map(d=>({device_key:d.device_key,name:d.name,status:d.status})), [devices]);
+
   const filteredPackets = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return packets.slice(-100).reverse();
-    return packets.filter(p => JSON.stringify([p.src_name,p.dst_name,p.src_nwk,p.dst_nwk,p.pan_id,p.epid,p.protocols,p.nwk_frame_type]).join(" ").toLowerCase().includes(q)).slice(-100).reverse();
+    return packets.filter(p => [p.src_name,p.dst_name,p.src_nwk,p.dst_nwk,p.pan_id,p.epid,p.protocols,p.nwk_frame_type,p.message_type,p.cluster_name,p.attribute_ids].join(" ").toLowerCase().includes(q)).slice(-100).reverse();
   }, [packets, filter]);
 
   const traffic = useMemo(() => {
@@ -81,7 +90,7 @@ export default function App() {
     ["Malformed", status.malformed, "Protocol/dissector flag; not automatically a radio fault."],
     ["Truncated", status.truncated, "Frame or captured data was shorter than expected."],
     ["Expert info", status.expert, "Wireshark expert notes/warnings; not necessarily fatal."],
-    ["FCS status present", status.fcs_status_present, "Presence only—not a count of invalid checksums."]
+    ["Incorrect FCS", Number(status.fcs_status_present || 0) > 0 ? status.incorrect_fcs : "N/A", "Explicit invalid IEEE 802.15.4 FCS reports; N/A when the capture provides no FCS status."]
   ] as const;
 
   return <main className="shell">
@@ -100,28 +109,48 @@ export default function App() {
         <ReactECharts option={chartOption} style={{height: 245}} notMerge lazyUpdate/>
       </Panel>
       <Panel title="Error and diagnostic counters" note="Counts for the current capture session">
-        <div className="error-grid">{errorStats.map(([label,value,desc]) => <div className="error-item" key={label}><div className="error-number">{value === undefined || value === null ? "N/A" : Number(value).toLocaleString()}</div><strong>{label}</strong><small>{desc}</small></div>)}</div>
+        <div className="error-grid">{errorStats.map(([label,value,desc]) => <div className="error-item" key={label}><div className="error-number">{value === undefined || value === null || value === "N/A" ? "N/A" : Number(value).toLocaleString()}</div><strong>{label}</strong><small>{desc}</small></div>)}</div>
         <div className="footnote">FCS status present does not mean FCS invalid. Capture-drop statistics are not currently exposed by this API.</div>
       </Panel>
     </section>
-    <section className="grid-two">
+    <Panel title="Channel airtime" note="Estimated rolling 60-second channel utilization · source frames counted once">
+        <div className="airtime-summary">
+          <div><span>Total observed airtime</span><strong>{fmt(airtime.total_utilization_pct ?? 0)}%</strong><small>{fmt(airtime.total_airtime_ms ?? 0)} ms in the last {fmt(airtime.window_seconds ?? 60)} s</small></div>
+          <div><span>Frames in window</span><strong>{fmt(airtime.sampled_packets ?? 0)}</strong><small>Frames with a decoded length</small></div>
+        </div>
+        <div className="grid-two airtime-tables">
+          <div><h3>By network</h3><div className="table-wrap"><table><thead><tr><th>Network</th><th>Frames</th><th>Airtime</th><th>Channel share</th></tr></thead><tbody>
+            {(airtime.networks || []).slice(0,10).map((n: AnyRow,i:number)=><tr key={`${n.epid}-${n.pan_id}-${i}`}><td className="mono">{fmt(n.epid || n.pan_id || "Unknown")}</td><td>{fmt(n.packets)}</td><td>{fmt(n.airtime_ms)} ms</td><td><strong>{fmt(n.utilization_pct)}%</strong></td></tr>)}
+            {!(airtime.networks || []).length && <Empty cols={4}/>}
+          </tbody></table></div></div>
+          <div><h3>By device</h3><div className="table-wrap"><table><thead><tr><th>Device</th><th>Frames</th><th>Airtime</th><th>Channel share</th></tr></thead><tbody>
+            {(airtime.devices || []).slice(0,10).map((d: AnyRow,i:number)=><tr key={d.device_key || i}><td>{fmt(d.name || d.device_key || "Unresolved source")}</td><td>{fmt(d.packets)}</td><td>{fmt(d.airtime_ms)} ms</td><td><strong>{fmt(d.utilization_pct)}%</strong></td></tr>)}
+            {!(airtime.devices || []).length && <Empty cols={4}/>}
+          </tbody></table></div></div>
+        </div>
+        <div className="footnote">Estimate assumes 2.4 GHz IEEE 802.15.4 at 250 kbit/s and adds 6 PHY bytes to each captured frame length. It excludes unobserved traffic, CSMA backoff, acknowledgements not captured, retries not visible to the sniffer, and interference. Device attribution is by source address; unresolved sources are grouped separately.</div>
+    </Panel>
+    <section className="grid-two network-device-grid">
       <Panel title="Networks" note="Observed PAN / Extended PAN combinations">
-        <div className="table-wrap"><table><thead><tr><th>PAN ID</th><th>Extended PAN ID</th><th>Packets</th><th>Last seen</th></tr></thead><tbody>
-          {networks.map((n,i)=><tr key={`${n.epid}-${n.pan_id}-${i}`}><td className="mono">{fmt(n.pan_id)}</td><td className="mono">{fmt(n.epid)}</td><td>{fmt(n.packets)}</td><td>{time(n.last_seen)}</td></tr>)}
-          {!networks.length && <Empty cols={4}/>}
+        <div className="table-wrap"><table><thead><tr><th>PAN ID</th><th>Extended PAN ID</th><th>Coordinator</th><th>Packets</th><th>Last seen</th></tr></thead><tbody>
+          {networks.map((n,i)=><tr key={`${n.epid}-${n.pan_id}-${i}`}><td className="mono">{fmt(n.pan_id)}</td><td className="mono">{fmt(n.epid)}</td><td>{n.coordinator_name || "—"}<small className="subline mono">NWK 0x0000</small></td><td>{fmt(n.packets)}</td><td>{time(n.last_seen)}</td></tr>)}
+          {!networks.length && <Empty cols={5}/>}
         </tbody></table></div>
       </Panel>
       <Panel title="Most active devices" note="Source + destination endpoint appearances; not unique packet counts">
         <div className="table-wrap"><table><thead><tr><th>Device</th><th>Status</th><th>Endpoints</th><th>NWK</th><th>WPAN</th></tr></thead><tbody>
-          {devices.slice(0,12).map((d,i)=><tr key={d.device_key || i}><td><strong>{fmt(d.name || d.device_key)}</strong><small className="subline mono">{fmt(d.device_key)}</small></td><td><span className={`tag ${d.status || ""}`}>{fmt(d.status)}</span></td><td>{fmt(d.packet_count)}</td><td>{fmt(d.nwk_packets)}</td><td>{fmt(d.wpan_short_packets)}</td></tr>)}
+          {devices.slice(0,12).map((d,i)=><tr key={d.device_key || i}><td><button className="device-link" onClick={()=>{setSelectedDevice(d.device_key); document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}}>{fmt(d.name || d.device_key)}</button><small className="subline mono">{fmt(d.device_key)}</small></td><td><span className={`tag ${d.status || ""}`}>{fmt(d.status)}</span></td><td>{fmt(d.packet_count)}</td><td>{fmt(d.nwk_packets)}</td><td>{fmt(d.wpan_short_packets)}</td></tr>)}
           {!devices.length && <Empty cols={5}/>}
         </tbody></table></div>
       </Panel>
     </section>
+    <RoutingTopology api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>
+    <CommunicationGraph api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>
+    <DeviceMessages api={API} devices={deviceChoices} selected={selectedDevice} onSelect={setSelectedDevice} sessionId={status.session?.id}/>
     <Panel title="Recent packets" note="Newest first · live events appended through WebSocket">
-      <div className="table-tools"><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter address, device, PAN, protocol…"/><span>{filteredPackets.length} shown</span></div>
-      <div className="table-wrap packet-table"><table><thead><tr><th>Time</th><th>Frame</th><th>Network</th><th>Source</th><th>Destination</th><th>Protocol</th><th>Length</th><th>Flags</th></tr></thead><tbody>
-        {filteredPackets.map((p,i)=><tr key={p.id || i}><td>{time(p.timestamp)}</td><td>{fmt(p.frame_number)}</td><td className="mono">{fmt(p.pan_id)}</td><td>{fmt(p.src_name || p.src_nwk || p.src_mac16)}<small className="subline">{fmt(p.src_status)}</small></td><td>{fmt(p.dst_name || p.dst_nwk || p.dst_mac16)}<small className="subline">{fmt(p.dst_status)}</small></td><td>{fmt(p.protocols || p.nwk_frame_type)}</td><td>{fmt(p.frame_length)}</td><td>{[p.is_malformed && "Malformed",p.is_truncated && "Truncated",p.has_expert_info && "Expert"].filter(Boolean).join(" · ") || "—"}</td></tr>)}
+      <div className="table-tools"><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter address, device, PAN, message…"/><span>{filteredPackets.length} shown</span></div>
+      <div className="table-wrap packet-table"><table><thead><tr><th>Time</th><th>Frame</th><th>Network</th><th>Source</th><th>Destination</th><th>Protocol / message</th><th>Length</th><th>Flags</th></tr></thead><tbody>
+        {filteredPackets.map((p,i)=><tr key={p.id || i}><td>{time(p.timestamp)}</td><td>{fmt(p.frame_number)}</td><td className="mono">{fmt(p.pan_id)}</td><td>{fmt(p.src_name || p.src_nwk || p.src_mac16)}<small className="subline">{fmt(p.src_status)}</small></td><td>{fmt(p.dst_name || p.dst_nwk || p.dst_mac16)}<small className="subline">{fmt(p.dst_status)}</small></td><td>{fmt(p.message_type || p.protocols || p.nwk_frame_type)}<small className="subline">{[p.cluster_name,p.attribute_ids ? `Attributes ${p.attribute_ids}` : null,p.message_type ? p.protocols : null].filter(Boolean).join(" · ") || ""}</small></td><td>{fmt(p.frame_length)}</td><td>{[p.is_malformed && "Malformed",p.is_truncated && "Truncated",p.has_expert_info && "Expert"].filter(Boolean).join(" · ") || "—"}</td></tr>)}
         {!filteredPackets.length && <Empty cols={8}/>}
       </tbody></table></div>
     </Panel>

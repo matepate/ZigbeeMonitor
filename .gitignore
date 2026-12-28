@@ -1,4 +1,11 @@
-data/
+config/zigbee_keys.json
 .venv/
-*/__pycache__/*
-*node_modules*
+__pycache__/
+data/
+node_modules/
+*.py[cod]
+frontend/dist/
+*.tsbuildinfo
+shepherd*
+nvbackup*
+objects*

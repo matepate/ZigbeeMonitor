@@ -1,8 +1,10 @@
-# Zigbee Monitor — Capture and TShark integration
+# Zigbee Monitor — Live traffic and device message analysis
 
-This is milestone 1 of the Zigbee monitoring project. It starts one Nordic
-`whsniff` capture, feeds the captured PCAP stream to TShark, and saves both
-the raw capture and optional decoded JSON Lines events.
+This project starts one Nordic `whsniff` capture, feeds its PCAP stream to TShark,
+and saves the raw capture and optional normalized JSON Lines events. The
+SQLite-backed FastAPI/WebSocket service and browser dashboard provide live
+network/device statistics, observed airtime and per-device protocol intelligence.
+The original milestone notes below document the implementation history.
 
 ## Requirements
 
@@ -83,11 +85,13 @@ JSONL file. Each event contains:
 - protocol stack
 - IEEE 802.15.4 PAN/address fields, when decoded
 - Zigbee NWK source/destination and selected APS/ZCL fields, when decoded
-- the complete TShark EK packet object under `tshark`
+- normalized message layer/type, cluster and command IDs, attribute IDs and security evidence
 
-The complete TShark object is retained because field availability and names
-can vary with Wireshark versions and packet types. The next milestone will
-normalize these into the monitoring application's stable event schema.
+Full TShark EK is no longer included in JSONL by default because decrypted
+records can expose keys or private payloads. For local diagnostics only, add
+`--include-sensitive-ek` together with `--events-file` to include the full
+`TShark` object under `tshark` in the permission-restricted event file. See the
+privacy notes in the device message analysis section below.
 
 ## User-context permissions
 
@@ -143,7 +147,8 @@ tshark -r data/captures/zigbee_YYYYMMDD_HHMMSS_ch11.pcap \
 - No network/device name resolution in this milestone.
 - No persistent statistics database or browser dashboard yet.
 - EPID association and device attribution will be added in the resolver milestone.
-- TShark EK output is retained in full to avoid losing fields needed later.
+- Original milestone retained TShark EK in full; current releases include only
+  normalized events by default (see the privacy note below).
 - FCS/checksum status depends on what the sniffer supplies and what the
   Wireshark dissector can validate. It must be verified against actual captures.
 - A capture that ends unexpectedly is reported through process exit status
@@ -238,8 +243,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 This milestone is an initial analyzer, not yet the web dashboard. Field
-availability varies by Wireshark version and packet type; raw TShark EK data
-remains embedded in each JSONL event for later field-mapping refinement.
+availability varies by Wireshark version and packet type; raw TShark EK can
+be collected explicitly for private, local field-mapping refinement.
 
 
 ### Analyzer correction: nested EK fields and MAC-only frames
@@ -421,3 +426,734 @@ npm run dev
 ```
 
 Open the local URL printed by Vite (normally `http://127.0.0.1:5173`). Keep the capture supervisor and FastAPI service running in their own terminals. For configuration and production-build instructions, see `frontend/README.md`.
+
+
+## Coordinator names and incorrect FCS
+
+The Networks table shows a coordinator name only when the device map contains
+an entry for that network's exact Extended PAN ID and PAN ID with NWK short
+address `0x0000` (the coordinator address). Use the four-column TSV format:
+
+`EXT_PAN_ID<TAB>PAN_ID<TAB>0000<TAB>Coordinator name`
+
+No name is guessed when that entry is absent.
+
+**Incorrect FCS** counts only frames for which TShark explicitly reports an
+invalid IEEE 802.15.4 FCS (`wpan.fcs_ok = false`, or equivalent false/invalid
+values). If the capture contains no FCS status values, the dashboard displays
+`N/A`, not zero. Existing packet rows are not retroactively reclassified;
+restart the capture process after updating the project so new rows use the
+coordinator-name field.
+
+
+## Estimated channel airtime
+
+The dashboard exposes `GET /api/airtime?window_seconds=60` and displays a
+rolling 60-second estimate by network and transmitting device. It estimates
+each frame as `(captured frame length + 6 PHY bytes) * 8 / 250000` seconds,
+using the 2.4 GHz IEEE 802.15.4 PHY rate of 250 kbit/s. The six added bytes
+represent the preamble, SFD and PHY header. Percentages are airtime divided
+by the selected wall-clock window.
+
+Each captured packet is counted once for its network. Device airtime is
+attributed to the source endpoint only; unresolved sources are shown in a
+separate group rather than being attributed to the destination. The estimate
+does not measure energy detection or true CCA busy time and omits unobserved
+frames, CSMA backoff, interference, and radio activity outside the capture.
+It should therefore be interpreted as **observed-frame airtime**, not a
+complete physical channel-busy measurement. Only packets with a decoded
+positive frame length and timestamps inside the rolling window are included.
+
+
+## Zigbee decryption keys (per network)
+
+TShark can decrypt secured Zigbee payloads when the appropriate keys are
+available. This project accepts keys in a **local JSON file**, grouped by
+Extended PAN ID (EPID). It supports multiple NWK keys (for rotations) and
+optional APS/link keys per network.
+
+Create your private key file:
+
+```bash
+cp config/zigbee_keys.example.json config/zigbee_keys.json
+chmod 600 config/zigbee_keys.json
+$EDITOR config/zigbee_keys.json
+```
+
+The file structure is:
+
+```json
+{
+  "version": 1,
+  "networks": [
+    {
+      "name": "Home",
+      "epid": "00124b0000000001",
+      "network_keys": [
+        { "label": "Current NWK key", "key": "00112233445566778899aabbccddeeff" }
+      ],
+      "link_keys": [
+        { "label": "Trust Center link key", "key": "ffeeddccbbaa99887766554433221100" }
+      ]
+    }
+  ]
+}
+```
+
+Replace the example values with your own 16-byte keys (32 hexadecimal digits).
+Colons or dashes between bytes are accepted. Do not send keys to ChatGPT or
+commit `config/zigbee_keys.json` to version control.
+
+Start capture as usual; the default key-file path is used automatically:
+
+```bash
+python3 backend/capture.py --channel 11 \
+  --device-map data/zigbee_devices.tsv \
+  --database data/zigbee_monitor.sqlite3 \
+  --events-file data/events/session.jsonl
+```
+
+Or choose another key file with `--keys-file /path/to/keys.json`. TShark reads
+the keys from a temporary, private Wireshark configuration directory created
+for that capture session. The monitor does not put configured key values into
+command-line arguments, normalized database rows or API/dashboard data. Full
+diagnostic EK output and PCAP files may contain sensitive material; see below.
+The temporary configuration is removed when capture stops. The user's normal
+Wireshark configuration and saved keys are not modified.
+
+**Important key-scope detail:** the JSON file associates each key with an
+EPID for safe administration and readable labels. Wireshark's Zigbee
+pre-configured-key table itself is a candidate key ring, not an EPID-to-key
+ACL: the dissector tries configured candidates against secured frames and
+accepts a key only when authentication/decryption succeeds. Ordinary Zigbee
+data packets do not carry the EPID, so the monitor cannot enforce a strict
+EPID-to-key binding on each individual frame. Keep keys limited to networks
+you own or are authorized to inspect.
+
+NWK keys decrypt NWK-secured traffic. APS-secured exchanges can additionally
+require the relevant link key(s), such as the Trust Center link key. The exact
+set depends on the network's security configuration and whether the capture
+contains the key-transport/join exchange. Wireshark documents adding both NWK
+and link keys in its Zigbee preferences; see the
+[Zigbee2MQTT sniffing guide](https://www.zigbee2mqtt.io/advanced/zigbee/04_sniff_zigbee_traffic.html)
+and [Wireshark TShark manual](https://www.wireshark.org/docs/man-pages/tshark).
+
+When decryption succeeds, TShark can dissect more of the NWK/APS/ZCL payload.
+The existing analyzer stores the NWK frame type and APS/ZCL cluster fields
+when the dissector exposes them. It does not retroactively decrypt packets
+already stored in SQLite: restart capture with keys enabled and use a new
+capture session to collect decoded protocol details.
+
+
+## Per-device Zigbee message analysis
+
+The new full-width **Device message details** panel uses the same canonical
+EPID/PAN/NWK `device_key` as the existing device table. Select an observed
+network-scoped device or click its name in **Most active devices**. Message
+statistics refresh every five seconds using SQLite rather than the browser's
+small recent-packet sample. Select 60 seconds, 5 minutes (default), 15 minutes,
+an hour or the entire latest capture session, and filter by direction or
+message/cluster. The panel includes message counts, cluster activity, a
+frames-per-second chart, security/decryption evidence and estimated outgoing
+airtime. Recent packets display the decoded type, cluster and attribute IDs.
+
+### Classification
+
+Every newly captured frame has one primary classification using the deepest
+available protocol layer. Examples:
+
+| Layer | Examples |
+| --- | --- |
+| MAC | Beacon, ACK, Data Request |
+| NWK | Data, Route Request/Reply, Link Status, Rejoin |
+| APS | Data, ACK, Transport Key, Update Device |
+| ZDP | Device Announcement, address/descriptor requests and responses |
+| ZCL | Report Attributes, Read/Write Attributes, Configure Reporting, Default Response, On/Off, level/color commands |
+
+Unknown or vendor-specific command IDs are shown numerically instead of being
+assigned an unreliable friendly name. ZCL global commands and cluster-specific
+commands are distinguished; the APS cluster is used when available. Generic
+ZCL attribute IDs are stored when exposed, not their values. Field mappings are
+based on Wireshark's display filter reference:
+[NWK](https://www.wireshark.org/docs/dfref/z/zbee_nwk.html),
+[APS](https://www.wireshark.org/docs/dfref/z/zbee_aps.html),
+[ZCL](https://www.wireshark.org/docs/dfref/z/zbee_zcl.html) and
+[ZDP](https://www.wireshark.org/docs/dfref/z/zbee_zdp.html).
+Wireshark versions and vendor dissectors can expose different fields; if a
+command is not available, the nearest decoded layer is still counted.
+
+### Interpreting counters
+
+- Outgoing/incoming are source/destination endpoint appearances. They do not
+  prove packet delivery, deduplicate application transactions or imply that a
+  router's physical MAC transmitter is the logical NWK origin. Broadcasts,
+  unresolved sources and ambiguous networks cannot be assigned a device key.
+- The security chart uses TShark's explicit security/decryption markers.
+  `decryption_observed` means decryption evidence was present, not that every
+  protected layer was successfully decoded. `partially_decrypted` means a
+  decryption marker and a remaining encrypted payload were both observed.
+  `encrypted` indicates an explicit encrypted-payload marker;
+  `secured_unknown` means a security flag was set but its outcome was not
+  exposed. `no_security_flag` means decoded headers reported no security flag;
+  missing fields are `unknown`. Merely loading a key or seeing a NWK/APS header
+  does not prove successful decryption. Older rows have `not_recorded` status.
+- Estimated outgoing airtime uses `(frame_length + 6) * 0.032 ms` for each
+  source appearance with a valid length. This is the same frame-duration
+  assumption used in channel airtime. The NWK source may be the originator of a
+  forwarded message rather than the actual transmitting radio; thus this view
+  is **logical-source attributed airtime**. Incoming frames do not add outgoing
+  airtime. Missing lengths are excluded; N/A indicates no measurable outgoing
+  frame lengths. The primary channel metric remains unchanged.
+- Statistics are scoped to the latest capture session and the selected time
+  range; after capture stops the range ends at the recorded stop time. Prior
+  sessions remain in SQLite. Analyzed endpoints includes fallback classifications
+  (e.g. encrypted NWK data and undecoded frames).
+
+### Upgrade and verify
+
+Stop the capture supervisor and API before extracting the new ZIP over your
+project. Back up `data/`, `config/zigbee_keys.json` and the exported device map;
+never upload the real key file. The ZIP contains only the example key config.
+Restart capture first so the SQLite migration adds the nullable fields
+`message_layer`, `message_type`, `cluster_id`, `cluster_name`, `command_id`,
+`attribute_ids` and `security_state`. Existing rows and sessions are preserved;
+old rows are not retroactively decrypted or classified. There is no need to
+regenerate the device map, keys or database.
+
+Then start the API and frontend as usual. In the new device panel select a known
+sensor or plug and generate recognizable traffic. For example, an On/Off plug
+should show a cluster-specific `ZCL: On` or `ZCL: Off` when the corresponding
+command ID and direction are available. A reporting sensor may show `ZCL:
+Report Attributes` with the appropriate cluster. If traffic remains opaque,
+check the saved PCAP locally with the same keys in Wireshark.
+
+The API exposes:
+
+```text
+GET /api/device-messages?device_key=00124b0000000001:1a62:1234&window_seconds=300
+```
+
+Use the actual device key from `/api/devices`. `window_seconds=0` selects the
+entire latest session; values up to 86400 select a rolling interval. The response
+includes source/destination counts, message categories, cluster/security
+breakdowns and time buckets. `/api/packets` and WebSocket packet/snapshot
+payloads include the new message fields. The endpoint is read-only and the
+capture supervisor remains the only owner of the sniffer.
+
+### Decrypted-data privacy
+
+Full TShark EK JSON can reveal cryptographic keys (including keys carried in
+key-transport commands), key labels and private application data. As a privacy
+improvement in this release, `--events-file` and `--print-events` now emit only
+normalized metadata by default; optional diagnostic raw EK is **not** included
+in SQLite, API or dashboard responses. The raw PCAP is still preserved as
+before. For explicit private debugging, use:
+
+```bash
+python3 backend/capture.py --channel 11 \
+  --events-file data/events/local-sensitive-debug.jsonl \
+  --include-sensitive-ek
+```
+
+The events file is opened with owner-only permissions (0600); full EK will
+be written only to that file, not to stdout. This option is sensitive even
+without an explicit keys file because TShark may use its own key preferences.
+Do not share raw diagnostic JSONL, key files or unreviewed PCAPs. Previously
+created JSONL files may already contain decrypted keys or payload data and are
+not rewritten by this update. Keep the API bound to localhost; it is not an
+authenticated remote monitoring service.
+
+### Tests
+
+```bash
+pip install -r requirements-test.txt
+python3 -m unittest discover -s tests -v
+cd frontend
+npm ci
+npm run build
+```
+
+The tests cover nested EK field mappings, ZCL global vs. cluster-specific
+commands (including ID 0), security evidence, network-scoped aggregation,
+rolling windows, database migration, API endpoints and WebSocket snapshots.
+
+## Device communication graph
+
+The full-width **Device communication graph** panel visualizes observed
+source-to-destination frame exchanges for the latest capture session. It uses
+the existing SQLite database and FastAPI server; no additional sniffer,
+capture pipeline, key configuration or server process is required.
+
+- Nodes represent network-scoped devices, with their exported friendly names
+  where available. Devices with the same short address on different EPIDs
+  remain separate. Coordinators are placed at the center of their respective
+  network groups; colors distinguish networks. Unknown devices within a
+  uniquely resolved network can appear as address-labelled endpoints.
+- Arrows represent directed connections; the two directions of a conversation
+  are aggregated independently. Thicker arrows indicate more observed frames.
+  Edge labels show the count and most frequent message type by default; switch
+  to counts-only or hidden labels for crowded graphs.
+- Click an arrow or a connection in the table to inspect its exact packet
+  count, message-type and cluster breakdown, NWK/MAC-only split and last-seen
+  time. Use Source details or Destination details to jump to the existing
+  per-device analysis panel.
+- Click a node (or choose it in the focus selector) to show its incoming and
+  outgoing connections. Filter by network, message type, minimum frames per
+  link or broadcast inclusion. Scroll to zoom, drag to pan, and use Reset view
+  to restore the initial graph layout.
+- The default time window is five minutes and the graph shows at most the 30
+  busiest matching directed links. The limit can be adjusted to 15, 30, 60 or
+  100. The time selector includes 60 seconds, 15 minutes, one hour and the
+  entire latest session. Visible and matching frame/link totals distinguish
+  the displayed subset from the selected traffic. The view refreshes every
+  five seconds and freezes at the session's recorded end time after capture
+  stops.
+
+### What the graph measures
+
+Each eligible frame contributes exactly once to a directed pair. When both NWK
+addresses are available, the graph uses logical NWK source and destination;
+otherwise it uses both MAC short endpoints for MAC-only frames. Forwarded or
+retried frames may be counted multiple times if observed multiple times.
+These are **observed communications**, not the physical Zigbee routing topology,
+confirmed deliveries or counts of unique application transactions.
+
+Broadcast destinations are separate diamond-shaped group nodes within their
+network, rather than fabricated links to each possible recipient. Frames with
+missing endpoints (including address-less ACKs), mixed addressing layers,
+reserved addresses, self-addressed pairs, foreign networks or ambiguous EPID/PAN
+attribution are not assigned to device connections. Explicitly incorrect FCS
+frames are excluded and counted separately. The panel displays the number of
+unassigned frames so the graph's coverage is visible. An unavailable FCS status
+is not treated as an explicit failure. Message types come from the existing
+analyzer and successful TShark decoding; historical frames without command
+metadata are retained as **Not classified (older capture)**.
+
+### API
+
+```text
+GET /api/communication?window_seconds=300&max_links=30
+```
+
+Optional query parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `window_seconds` | Rolling window in seconds (0 = entire latest session; up to 86400) |
+| `network_id` | EPID and PAN in lower-case hex, e.g. `00124b0000000001:1a62` |
+| `focus` | Network-scoped endpoint ID returned in `device_options` |
+| `message_type` | Exact primary message type, e.g. `ZCL: Report Attributes` |
+| `include_broadcasts` | Include broadcast groups (default true) |
+| `min_packets` | Minimum frames per visible link (default 1) |
+| `max_links` | Maximum number of visible directed links (default 30; up to 100) |
+
+The response includes the nodes, directed links, per-link message/cluster
+counts, filter options, window bounds and total/attributed/unassigned/bad-FCS
+frame counts. Filters are applied before ranking links. All queries are
+read-only and expose normalized metadata, not raw decrypted payloads or keys.
+
+### Upgrade and verify
+
+Back up your existing project, especially `data/`, the exported device map
+and `config/zigbee_keys.json`. Extract the new ZIP over the existing project
+without removing these local files. The archive has no real keys or captures.
+Restart the API and frontend using your existing configuration; the graph
+works with the existing database of the device-message release. No new packet
+columns are required. The updated capture supervisor creates an optional
+session/timestamp lookup index on its next startup, so a capture restart is
+recommended when convenient, not required for the graph itself.
+
+Open the dashboard and choose one network or a known device. Generate some
+normal sensor or switch traffic, select the appropriate arrow or row, and
+compare its command counts with the packet/device details. If the panel reports
+a 404 on `/api/communication`, ensure you restarted the updated API rather
+than an older process. The graph is designed to work with the same decrypted
+network traffic as the message detail panel; verify its classifications on
+your own capture if the local Wireshark version exposes different fields.
+
+Tests include forward/reverse directions, cross-layer aggregation without
+double counting, same-address devices on different networks, unknown devices,
+broadcasts, incorrect FCS, filters and ranking, historical time windows and
+the FastAPI route.
+
+## Zigbee routing topology (passive mesh view)
+
+The **Zigbee routing topology** panel is independent of the existing logical
+Device communication graph. A logical NWK exchange from a sensor to the
+coordinator may travel through several routers: the radio-hop view instead
+uses each captured frame's immediate IEEE 802.15.4 short source and destination
+addresses. For example, observing sensor → router and router → coordinator
+creates those two actual addressed transmissions, never a fabricated direct
+sensor-to-coordinator hop.
+
+The panel combines three distinct kinds of evidence:
+
+- **Observed MAC hop (solid link):** a captured unicast frame with distinct
+  short MAC addresses in a uniquely resolved EPID/PAN. Each frame contributes
+  once, with separate A → B and B → A counts. If the transmitting MAC address
+  differs from the original NWK source, the frame is counted as a forwarding
+  observation; a differing MAC/NWK destination indicates a next-hop
+  transmission. These observations do not prove reception or delivery.
+- **Reported neighbor (dashed if not observed):** a router's decoded NWK Link
+  Status command provides neighbor addresses and incoming/outgoing costs. The
+  inspector shows the most recent report from each endpoint in the selected
+  time window, plus counts and timestamps. A cost of 0 means unknown; costs
+  1–7 are reported Zigbee link costs, not RSSI or LQI. A single report does
+  not imply a currently usable bidirectional link. Repeated fields are
+  retained and only lists whose count, addresses and costs agree are used.
+- **Source Route and Route Record evidence:** the table lists decoded NWK
+  source-route headers (relays in source-to-destination order), and Route
+  Record prefixes (relays in recorded order, plus the immediate receiver if
+  supported by that captured frame). A record showing the final addressed
+  hop is still not proof of delivery. These paths are kept separate from the
+  topology links; a listed relay does not create an invented observed hop.
+  Frame counts may include retries and forwarded copies of the same route.
+  Route Request/Reply messages are still classified in the existing message
+  panel; they do not automatically establish a link or a complete route.
+
+Different networks are color-coded. The current release uses device-type
+shapes as described in the section below. An unknown role is not an inferred
+end-device role. Device labels for the new capture
+session are resolved against a snapshot of the exported map when the
+supervisor starts, including routers that only appear as MAC addresses or
+in neighbor reports. Older sessions use the names already stored in their
+packet rows and may show address-only names.
+
+Choose a network, focus endpoint, time window (15 minutes by default),
+observed/reported/both link evidence, and maximum link count (100 by default,
+up to 200). Click links or table entries for directional packet counts,
+forwarding counts, MAC data requests, router-reported costs and last seen
+times. Zoom, pan, or reset the view. A connected-component/ring arrangement
+is purely a visualization; it is **not** geographic position, routing
+distance or a routing table. The route evidence table follows the time,
+network and endpoint filters independently of the link evidence filter.
+It shows the 50 newest distinct path records.
+
+### Scope and limitations
+
+A single passive sniffer cannot see every transmitter or recover all
+internal routing/neighbor tables. Silence does not mean a device is absent.
+A broadcast is not a link to all devices. Address-less ACKs, broadcast MAC
+destinations, explicitly incorrect FCS, malformed/truncated frames,
+cross-PAN and unresolved/ambiguous networks are excluded from unicast-hop
+attribution. Source and destination MAC addresses must both be available;
+extended-address-only frames are not mapped by guesswork. Frames with no FCS
+status are not treated as explicit failures. Neighbor reports can still
+provide evidence from broadcast frames.
+
+Older records lack separate MAC PAN fields. Their existing unique PAN/EPID
+attribution is used for MAC-only topology reconstruction, with a legacy
+coverage notice. New captures reject explicit cross-PAN addresses. No
+absolute EPID guarantee exists when an unconfigured network reuses an
+otherwise uniquely mapped PAN ID on the same channel.
+
+The displayed mean LQI, when supplied by the sniffer, is the quality of
+reception **at the sniffer** (for valid 0–255 samples); the routers' own
+reported link costs are distinct. Indirect links or entire routes cannot
+be claimed from the NWK origin/destination alone. Actual advertised paths
+and the current internal forwarding tables may differ.
+
+Relevant field definitions: [Wireshark Zigbee NWK display filter
+reference](https://www.wireshark.org/docs/dfref/z/zbee_nwk.html).
+Source route ordering and route record semantics follow the
+[Zigbee specification](https://csa-iot.org/wp-content/uploads/2023/04/05-3474-23-csg-zigbee-specification-compressed.pdf),
+sections 3.3.1.8, 3.4.5.3 and 3.6.4.
+
+### API and upgrade
+
+```text
+GET /api/topology?window_seconds=900&evidence=all&max_links=100
+```
+
+- `window_seconds`: 0 = entire latest capture session, otherwise up to 86400.
+- `network_id`: exact EPID:PAN scope (e.g. `00124b0000000001:1a62`).
+- `focus`: exact network-scoped endpoint ID as returned by the endpoint.
+- `evidence`: `all`, `observed` or `reported`.
+- `max_links`: 1–200. The response includes total/matching/visible counts,
+  nodes, links with directional counts and neighbor reports, path records and
+  filter options. The panel refreshes every ten seconds and a stopped
+  session's time window ends at its recorded stop time.
+
+Back up `data/`, `config/zigbee_keys.json` and your exported map. Stop
+capture and the API, extract this release over the project, then restart
+the supervisor, API and frontend. Restarting the capture supervisor creates
+the nullable `src_pan_id`, `dst_pan_id` and `topology_metadata` columns
+and captures the device-map snapshot in `topology_device_names`. Existing
+rows and capture sessions are preserved. No re-export or key changes are
+needed. The API can read older databases before that migration, but the
+new decoded routing reports are only available for newly captured frames.
+Only normalized routing addresses and costs are stored, not raw decrypted
+payloads or keys. No extra sniffer, active Zigbee requests or privileges
+are required.
+
+For verification, let the capture run long enough for periodic Link Status
+messages and device traffic, select a coordinator and inspect a router. In
+Wireshark, compare the `wpan.src16` / `wpan.dst16` fields with
+`zbee_nwk.src` / `zbee_nwk.dst`. Filter for `zbee_nwk.cmd.id == 0x08`
+to inspect Link Status entries and for `zbee_nwk.relay.count` to inspect
+source-route headers. A missing report may be due to capture coverage,
+encryption or dissector output rather than the absence of a router.
+The tests exercise the topology endpoint, network isolation, forwarding
+observations, reported-only links, routing list ordering, invalid frames
+and existing database compatibility.
+
+### Git exclusions
+
+The project ignores `.venv/`, `__pycache__/`, `data/`, and
+`node_modules/` at every directory depth, plus Python bytecode, frontend
+build output, TypeScript build metadata and the private key config.
+Git ignore rules do not untrack files that were already committed. If needed,
+remove previously tracked generated files from the index with
+`git rm -r --cached -- <path>` (first inspect `git status` and replace
+`<path>` with the exact generated directory). This leaves local files
+intact. Never commit the network key or capture files.
+
+## Device types and link quality in the routing topology
+
+The routing view now separates the logical **device type** from the evidence
+that the device forwarded a frame. Node shapes represent:
+
+| Shape | Device type |
+| --- | --- |
+| Rounded square | Coordinator |
+| Diamond | Router |
+| Filled circle | End device |
+| Open circle | Unknown type |
+
+Node fill colors still distinguish EPID/PAN networks. The legend counts the
+visible devices by type. Hover a node or inspect a link to see its type and
+evidence. The coordinator is identified by the network-scoped NWK address
+0x0000; a nonzero device is classified using explicit map/descriptor/neighbor
+information or observed forwarding / Link Status transmission. Merely sending
+or receiving packets, being battery-powered, or not forwarding observed
+frames does **not** make a device an end device. If sources disagree, the
+node is marked with a warning outline and its competing evidence is listed
+(the structural coordinator address remains identified). Unknown or conflicting
+nonzero addresses are not silently classified. Passive typing evidence is
+scoped to the current session and time window; map types remain available
+throughout that session.
+
+### Load the device types from ioBroker
+
+The updated `exporter/export_zigbee_epid.py` retains the existing four-column
+name map and generates an optional companion file automatically. For an
+existing name map, prefer `--types-only` to preserve your customized names
+and avoid any change to the installed Lua plugin.
+
+From the project directory (replace the database paths and network labels
+with your actual ioBroker paths, just as in your existing exporter command):
+
+```bash
+python3 exporter/export_zigbee_epid.py \
+  --network zigbee.0 /path/to/zigbee.0/shepherd.db /path/to/zigbee.0/nvbackup.json \
+  --network zigbee.2 /path/to/zigbee.2/shepherd.db /path/to/zigbee.2/nvbackup.json \
+  --output data/zigbee_devices.tsv --types-only
+```
+
+This leaves `data/zigbee_devices.tsv` unchanged and creates
+`data/zigbee_devices.tsv.types.tsv` with four tab-separated columns, no header:
+
+```text
+00124b0000000001	1a62	0000	coordinator
+00124b0000000001	1a62	2222	router
+00124b0000000001	1a62	1111	end_device
+```
+
+The example identifiers are placeholders. The exporter reads the explicit
+`type` (Coordinator, Router, EndDevice) from the corresponding shepherd.db
+records, not from model names, addresses, battery status or guesses.
+Without `--types-only`, it writes the regular names TSV **and** the type
+sidecar. The existing `--install` workflow remains available for regular
+exports. The original EPID-aware Lua resolver is included unchanged under
+`exporter/zigbee_names_epid.lua`; you do not need to reinstall it for this
+dashboard feature.
+
+The monitor automatically loads the companion file beside whichever
+`--device-map` path you use. Types must match an EPID/PAN/NWK entry in the
+name map; stale sidecar-only entries do not add a device or network. Type
+conflicts are retained. The capture supervisor snapshots the types in the
+`topology_device_types` SQLite table at session startup, so old sessions
+are not silently relabeled using today's addresses. If the sidecar is
+absent, the capture still works and uses passive evidence. If present,
+malformed rows produce a filename/line-number validation error instead of
+quietly applying incorrect types.
+
+### Link quality
+
+The new **Link colors** selector contains five modes:
+
+| Mode | Graph metric | Meaning |
+| --- | --- | --- |
+| Auto: reported LQI / cost (default) | Neighbor LQI if reported, otherwise Link Status cost | Inter-device evidence, units clearly labeled |
+| Reported link cost | Directional router-reported 1–7 cost | Lower is better; 0 is unknown |
+| Reported neighbor LQI | Receive LQI from a device's ZDP Mgmt_Lqi response, 0–255 | Higher is better |
+| Sniffer LQI (capture only) | Mean valid LQI from captured MAC frames | Reception at the sniffer, not inter-device quality |
+| Network colors | Network color instead of quality | Original style |
+
+For reported quality, edge color and label use the worst of the available
+directional values (maximum cost or minimum LQI); an asterisk indicates
+that only one direction has a measurement. The inspector and link table
+show A→B and B→A separately. Receiver incoming cost is preferred for a
+direction, with sender outgoing cost as the fallback; report timestamps and
+raw incoming/outgoing costs are kept in the inspector. Neighbor LQI comes
+only from the receiving router/device's own neighbor-table response.
+The LQI in a report sent by B about A corresponds to A→B, not B→A.
+LQI 0 is a valid lowest measurement, while Link Status cost 0 signifies
+unknown. Unknown values appear gray and are not assumed to be zero or poor.
+The sniffer LQI is never silently used as a fallback for inter-device quality.
+
+The green/amber/red palette uses configurable-in-code visualization bands:
+costs 1–2 / 3–4 / 5–7 and LQI 170–255 / 85–169 / 0–84. They are illustrative
+bins, not guaranteed reliability or protocol-defined good/bad thresholds.
+Packet count still controls thickness and is present in edge labels;
+solid/dashed still identifies observed vs reported-only links.
+
+Decoded successful ZDP Node Descriptor responses (0x8002) and Mgmt_Lqi
+responses (0x8031) now supply additional role and neighbor information. The
+parser validates counts and field arrays; each neighbor must carry a
+matching extended PAN ID before the report is attributed to the network.
+A forwarded ZDP response belongs to its logical NWK origin, not the
+intermediate MAC transmitter. A reported neighbor entry does not prove a
+currently usable connection. No active requests are sent by this monitor;
+if the controller never queries neighbor tables, true neighbor LQI may be
+unavailable. The preserved Link Status reports from the previous release
+already provide link costs in earlier captures. Wireshark's
+[ZDP field reference](https://www.wireshark.org/docs/dfref/z/zbee_zdp.html)
+and [NWK field reference](https://www.wireshark.org/docs/dfref/z/zbee_nwk.html)
+document the available dissector fields.
+
+### Upgrade and verification
+
+1. Back up your existing project data, exported map and keys. Extract this
+   release over the project. The archive contains neither keys nor real captures.
+2. Run the exporter above (optional but recommended for accurate device types).
+3. Restart the capture supervisor, FastAPI service and frontend. SQLite creates
+   the new type snapshot table automatically; no existing data is deleted.
+   Older sessions still work with inferred routing evidence and recorded costs,
+   but the additional decoded ZDP metadata and snapshot types appear for new
+   capture sessions only.
+4. In the topology panel, choose a network and click an edge. Compare both
+   directional costs and LQI measurements. To verify passive neighbor-table
+   data in Wireshark, inspect successful Zigbee ZDP Mgmt_Lqi responses
+   (`zbee_aps.cluster == 0x8031`) and their `zbee_zdp.table_entry_type`,
+   `zbee_zdp.addr`, `zbee_zdp.extended_pan` and `zbee_zdp.lqi` fields.
+   Unknown values are normal if the relevant reports are not observed.
+
+The existing `GET /api/topology` response is extended with `device_type`,
+`type_conflict` and `type_evidence` for each node, plus `lqi_reports` and
+`link_quality.cost` / `link_quality.neighbor_lqi` for each link. Each
+direction stores the value, reporting endpoint, source and report timestamp.
+The original role field and observed hop/packet counters remain unchanged.
+
+## Separate coordinator topologies, quality and type filters, ioBroker names
+
+The topology panel now defaults to **Separate coordinators**: every resolved
+EPID/PAN network gets its own graph, counts and independent zoom/pan. Use
+**Network** to select just one coordinator, or **Display → Combined topology**
+to return to the previous shared graph. Configured, unambiguously resolved
+coordinators from the session's device-map snapshot can appear even before any
+usable hop or report has been captured. An empty panel does not imply that
+a network is offline. No cross-network edges are created.
+
+Filters can be combined with the time window, network, focus and evidence:
+
+- **Device type**: coordinator, router, end device, unknown/conflicting, or all.
+  The default **Include connected peers** keeps links where at least one endpoint
+  matches; e.g., selecting end devices still shows the routers they connect to.
+  **Both endpoints match** requires both endpoints to have the selected type.
+- **Link colors** chooses the measurement used both for coloring and filtering:
+  Auto uses reported neighbor LQI if available, otherwise reported link cost.
+  Explicit modes select cost, neighbor LQI or sniffer LQI. The latter is reception
+  at the sniffer only, not a device-to-device quality measurement.
+- **Link quality filter** retains good, moderate, poor or unknown measurements
+  (or all). The same bands used for edge colors are evaluated server-side.
+
+| Band | Reported link cost | LQI (reported or sniffer) |
+| --- | --- | --- |
+| Good | 1–2 | 170–255 |
+| Moderate | 3–4 | 85–169 |
+| Poor | 5–7 | 0–84 |
+| Unknown | No usable cost | No LQI sample/report |
+
+For reported metrics the worst available direction is used; `*` still marks
+one-direction coverage. Cost zero means unknown; LQI zero is a valid low value.
+These are display thresholds, not standardized reliability grades. Network
+colors disable the quality filter in the UI. The filters run before the link
+limit; in separate mode that limit applies **per network**, in combined mode
+across networks. Counts in the graph cards reflect matching and shown links.
+The overall observed/reported hop counters still describe the selected time
+window. Advertised routes remain a separate table: they follow the network,
+focus and type selection, not the link-quality band (a route's quality cannot
+be deduced from individual observed or reported links).
+
+### Export names assigned in ioBroker, alongside hardware model names
+
+`shepherd.db` supplies the IEEE/NWK address, manufacturer, model and device type.
+The assigned object name in ioBroker is usually stored separately as
+`common.name` on the device object `zigbee.N.<IEEE address>`. Export using a
+local, consistent snapshot of ioBroker's object database, typically
+`/opt/iobroker/iobroker-data/objects.jsonl` (or an older `objects.json` JSON
+object database/export, depending on storage configuration). If the objects
+database is not file-based, obtain a JSON object export instead. You do not need
+to provide the state database. Keep the original object database private; it
+can contain unrelated configuration and credentials.
+
+Stop the local capture supervisor before regenerating its device map and keep
+a backup of your current name TSV, particularly if it contains manual edits.
+
+```bash
+python3 exporter/export_zigbee_epid.py \
+  --network zigbee.0 /path/to/zigbee.0/shepherd.db /path/to/zigbee.0/nvbackup.json \
+  --network zigbee.2 /path/to/zigbee.2/shepherd.db /path/to/zigbee.2/nvbackup.json \
+  --objects /path/to/objects.jsonl \
+  --output data/zigbee_devices.tsv
+```
+
+With `--objects`, a device can be labeled
+`Wohnzimmer Sensor — Aqara lumi.sensor [zigbee.0]` (example).
+Add `--name-language en` for English localized names; the default is German,
+then English, then another available translation. The join uses the adapter
+instance **and IEEE address**, not NWK; names from different coordinator
+instances are never merged just because their NWK or IEEE addresses match.
+If you use custom network labels, e.g. `--network Home ...`, add
+`--instance Home zigbee.0` so the label can be resolved to the object namespace.
+The exporter prints a matched-name count for each network. Missing names fall
+back to the existing custom/friendly/model/IEEE name; distinct model information
+is retained when available. `CUSTOM_NAMES` overrides are preserved as additional
+labels. JSONL updates are replayed in order and deleted objects do not supply
+stale names.
+
+Do **not** use `--types-only` for this name refresh: it intentionally leaves the
+existing name map unchanged. Without `--objects`, the old export behavior
+remains available. The four TSV columns and `.types.tsv` sidecar remain
+compatible with the analyzer and the existing Wireshark Lua plugin; optionally
+use `--install` as before to update the personal Wireshark plugin map.
+Only device labels are exported, not raw object records or native settings.
+The graph shows name and model on separate lines when both exist; hover over
+a node or consult the table/inspector for its full label.
+
+Restart capture with the same `--device-map`, database, keys and other capture
+arguments as before, then restart the updated API and frontend. Existing
+sessions retain their historical name/type snapshots; they are not rewritten.
+There is no need to delete the database or change the Zigbee keys.
+
+### Extended topology API
+
+```text
+GET /api/topology?window_seconds=900&per_network=true&device_types=end_device&device_match=any&quality_mode=auto&quality_band=poor
+```
+
+Optional query arguments: `per_network` (default false for existing clients),
+`device_types` (comma-separated coordinator/router/end_device/unknown, omitted
+for all), `device_match` (any/both), `quality_mode`
+(auto/cost/neighbor_lqi/sniffer_lqi/network), `quality_band`
+(all/good/moderate/poor/unknown). The API uses automatic quality assessment
+for the network color mode; the UI disables filtering in that mode.
+Each link includes `quality_assessment` (metric, value, band, partial).
+Each network includes matching_links, shown_links, shown_frames and
+visible_endpoints; the response echoes its filters.
+
+Synthetic tests cover isolated networks, limits, filtering before limiting,
+unknown/zero LQI, localized names and JSONL rename/delete records. These
+examples do not establish that any particular capture contains full routing
+evidence or that every installation uses the same object storage format.

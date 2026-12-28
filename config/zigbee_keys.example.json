@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "networks": [
+    {
+      "name": "My Zigbee network",
+      "epid": "00124b0000000001",
+      "network_keys": [
+        {
+          "label": "Current network key",
+          "key": "REPLACE_WITH_32_HEX_CHARACTERS"
+        }
+      ],
+      "link_keys": []
+    }
+  ]
+}

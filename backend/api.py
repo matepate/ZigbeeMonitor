@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
+from contextlib import closing
 import sqlite3
 import time
 from pathlib import Path
@@ -16,6 +18,15 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+
+if __package__:
+    from .message_types import MESSAGE_COLUMNS
+    from .communication import communication_graph
+    from .topology import topology_graph
+else:
+    from message_types import MESSAGE_COLUMNS
+    from communication import communication_graph
+    from topology import topology_graph
 
 
 def open_db(path: Path) -> sqlite3.Connection:
@@ -36,8 +47,17 @@ class DashboardRepository:
         self.db_path = db_path
 
     def _query(self, sql: str, params: tuple = ()) -> list[dict]:
-        with open_db(self.db_path) as db:
+        with closing(open_db(self.db_path)) as db:
             return [dict(r) for r in db.execute(sql, params).fetchall()]
+
+    @staticmethod
+    def _packet_columns(db: sqlite3.Connection) -> set[str]:
+        return {row[1] for row in db.execute("PRAGMA table_info(packets)")}
+
+    @staticmethod
+    def _optional_columns(columns: set[str], names) -> str:
+        # Only constant, application-owned column names are supplied here.
+        return ", ".join(name if name in columns else f"NULL AS {name}" for name in names)
 
     def latest_session(self) -> dict | None:
         rows = self._query(
@@ -57,7 +77,9 @@ class DashboardRepository:
                       SUM(CASE WHEN is_malformed=1 THEN 1 ELSE 0 END) AS malformed,
                       SUM(CASE WHEN is_truncated=1 THEN 1 ELSE 0 END) AS truncated,
                       SUM(CASE WHEN has_expert_info=1 THEN 1 ELSE 0 END) AS expert,
-                      SUM(CASE WHEN fcs_status IS NOT NULL AND fcs_status!='' THEN 1 ELSE 0 END) AS fcs_status_present
+                      SUM(CASE WHEN fcs_status IS NOT NULL AND fcs_status!='' THEN 1 ELSE 0 END) AS fcs_status_present,
+                      SUM(CASE WHEN lower(trim(COALESCE(fcs_status,''))) IN
+                          ('false','0','bad','invalid','incorrect') THEN 1 ELSE 0 END) AS incorrect_fcs
                FROM packets WHERE session_id=?""", (sid,)
         )
         stats = rows[0]
@@ -73,8 +95,11 @@ class DashboardRepository:
         if not session:
             return {"type": "snapshot", "status": self.status(), "networks": [], "devices": [], "recent_packets": []}
         sid = session["id"]
+        with closing(open_db(self.db_path)) as db:
+            coordinator = "MAX(coordinator_name)" if "coordinator_name" in self._packet_columns(db) else "NULL"
         networks = self._query(
-            """SELECT pan_id,epid,COUNT(*) AS packets,MAX(timestamp) AS last_seen
+            f"""SELECT pan_id,epid,{coordinator} AS coordinator_name,
+                      COUNT(*) AS packets,MAX(timestamp) AS last_seen
                FROM packets WHERE session_id=? GROUP BY pan_id,epid
                ORDER BY packets DESC LIMIT 50""", (sid,)
         )
@@ -82,7 +107,7 @@ class DashboardRepository:
         recent = self.packets(50, sid)
         return {
             "type": "snapshot", "status": self.status(),
-            "networks": networks, "devices": devices, "recent_packets": recent,
+            "networks": networks, "devices": devices, "airtime": self.airtime(60, sid), "recent_packets": recent,
         }
 
     def packets(self, limit: int = 100, session_id: int | None = None, after_id: int | None = None) -> list[dict]:
@@ -93,12 +118,14 @@ class DashboardRepository:
             where.append("id>?"); params.append(after_id)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         params.append(max(1, min(limit, 1000)))
+        with closing(open_db(self.db_path)) as db:
+            metadata = self._optional_columns(self._packet_columns(db), MESSAGE_COLUMNS)
         return self._query(
             f"""SELECT id,session_id,timestamp,frame_number,channel,pan_id,epid,
                        frame_length,protocols,nwk_frame_type,aps_cluster,zcl_cluster,
                        src_nwk,src_mac16,src_address_layer,src_device_key,src_status,src_name,
                        dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
-                       lqi,rssi,fcs_status,has_expert_info,is_truncated,is_malformed
+                       lqi,rssi,fcs_status,has_expert_info,is_truncated,is_malformed, {metadata}
                 FROM packets{clause} ORDER BY id DESC LIMIT ?""", tuple(params)
         )
 
@@ -126,16 +153,197 @@ class DashboardRepository:
             (session_id, session_id, max(1, min(limit, 1000)))
         )
 
+    def device_messages(self, device_key: str, window_seconds: int = 300) -> dict:
+        """Aggregate endpoint messages from the latest session, without payloads.
+
+        Incoming and outgoing are distinct endpoint appearances (NWK origin/dest
+        or WPAN addresses for MAC-only frames), rather than successful deliveries.
+        """
+        session = self.latest_session()
+        end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
+        session_start = float(session["started_at"]) if session else end
+        start = max(session_start, end - window_seconds) if window_seconds else session_start
+        start = min(start, end)
+        duration = max(end - start, 0.001)
+        bucket_seconds = max(1, math.ceil(duration / 60))
+        result = {"device_key": device_key, "session_id": session["id"] if session else None,
+                  "window_seconds": window_seconds, "window_start": start, "window_end": end,
+                  "bucket_seconds": bucket_seconds, "outgoing": 0, "incoming": 0,
+                  "classified_endpoints": 0, "outgoing_airtime_ms": 0.0,
+                  "messages": [], "clusters": [], "security": [], "timeline": []}
+        if not session:
+            return result
+        params = (session["id"], device_key, start, end) * 2
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")  # Keep all breakdowns on one read snapshot.
+            metadata = self._optional_columns(self._packet_columns(db), MESSAGE_COLUMNS)
+            cte = f"""WITH endpoints AS (
+              SELECT 'outgoing' AS direction, timestamp, frame_length, {metadata}
+              FROM packets WHERE session_id=? AND src_device_key=? AND timestamp>=? AND timestamp<=?
+              UNION ALL
+              SELECT 'incoming' AS direction, timestamp, frame_length, {metadata}
+              FROM packets WHERE session_id=? AND dst_device_key=? AND timestamp>=? AND timestamp<=?
+            )"""
+            def query(sql: str, extra: tuple = ()) -> list[dict]:
+                return [dict(row) for row in db.execute(cte + sql, params + extra)]
+
+            # Historical rows remain unclassified. Never infer messages or
+            # decryption status from the mere presence of a security key file.
+            result["messages"] = query("""
+              SELECT COALESCE(message_layer,'Unclassified') AS layer,
+                     COALESCE(message_type,'Not classified (older capture)') AS message_type,
+                     cluster_id,cluster_name,
+                     SUM(direction='outgoing') AS outgoing,SUM(direction='incoming') AS incoming,
+                     COUNT(*) AS endpoint_count,
+                     SUM(message_type IS NOT NULL) AS classified_endpoints,
+                     ROUND(SUM(CASE WHEN direction='outgoing' AND frame_length>0 THEN (frame_length+6)*0.032 ELSE 0 END), 3) AS outgoing_airtime_ms,
+                     SUM(CASE WHEN direction='outgoing' AND frame_length>0 THEN 1 ELSE 0 END) AS outgoing_length_available
+              FROM endpoints GROUP BY layer,message_type,cluster_id,cluster_name
+              ORDER BY endpoint_count DESC, message_type, cluster_id""")
+            result["clusters"] = query("""
+              SELECT cluster_id,cluster_name,SUM(direction='outgoing') AS outgoing,
+                     SUM(direction='incoming') AS incoming,COUNT(*) AS endpoint_count
+              FROM endpoints WHERE cluster_id IS NOT NULL
+              GROUP BY cluster_id,cluster_name ORDER BY endpoint_count DESC,cluster_id""")
+            result["security"] = query("""
+              SELECT COALESCE(security_state,'not_recorded') AS state,
+                     SUM(direction='outgoing') AS outgoing,SUM(direction='incoming') AS incoming,
+                     COUNT(*) AS endpoint_count FROM endpoints GROUP BY state ORDER BY endpoint_count DESC""")
+            buckets = max(1, math.ceil(duration / bucket_seconds))
+            timeline = query("""
+              SELECT MIN(CAST((timestamp-?)/? AS INTEGER), ?) AS bucket,
+                     SUM(direction='outgoing') AS outgoing,SUM(direction='incoming') AS incoming
+              FROM endpoints GROUP BY bucket ORDER BY bucket""", (start, bucket_seconds, buckets - 1))
+        for row in result["messages"]:
+            result["outgoing"] += row["outgoing"]
+            result["incoming"] += row["incoming"]
+            result["classified_endpoints"] += row["classified_endpoints"]
+            result["outgoing_airtime_ms"] += row["outgoing_airtime_ms"] or 0
+        result["outgoing_airtime_ms"] = round(result["outgoing_airtime_ms"], 3)
+        found = {row["bucket"]: row for row in timeline}
+        for bucket in range(buckets):
+            ts = start + bucket * bucket_seconds
+            seconds = min(bucket_seconds, max(end - ts, 0.001))
+            row = found.get(bucket, {"incoming": 0, "outgoing": 0})
+            result["timeline"].append({"timestamp": ts, "seconds": seconds,
+                "outgoing": row["outgoing"], "incoming": row["incoming"],
+                "outgoing_per_second": round(row["outgoing"] / seconds, 3),
+                "incoming_per_second": round(row["incoming"] / seconds, 3)})
+        return result
+
+    def communication(self, window_seconds: int = 300, network_id: str | None = None,
+                      focus: str | None = None, message_type: str | None = None,
+                      include_broadcasts: bool = True, min_packets: int = 1,
+                      max_links: int = 30) -> dict:
+        # Anchor stopped sessions at their ending time so their graph does not
+        # decay to zero after capture stops. One scan is one read snapshot.
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            session = db.execute("SELECT id,started_at,ended_at FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
+            session_start = float(session["started_at"]) if session else end
+            start = min(end, max(session_start, end-window_seconds) if window_seconds else session_start)
+            result = communication_graph(db, session["id"] if session else -1, start, end,
+                network_id=network_id, focus=focus, message_type=message_type,
+                include_broadcasts=include_broadcasts, min_packets=min_packets, max_links=max_links)
+            return {"session_id": session["id"] if session else None, "window_seconds": window_seconds,
+                    "window_start": start, "window_end": end, **result}
+
+    def topology(self, window_seconds: int = 900, network_id: str | None = None,
+                 focus: str | None = None, evidence: str = "all", max_links: int = 100,
+                 device_types: tuple[str, ...] = (), device_match: str = "any",
+                 quality_mode: str = "auto", quality_band: str = "all", per_network: bool = False) -> dict:
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            session = db.execute("SELECT id,started_at,ended_at FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
+            session_start = float(session["started_at"]) if session else end
+            start = min(end, max(session_start, end-window_seconds) if window_seconds else session_start)
+            result = topology_graph(db, session["id"] if session else -1, start, end,
+                network_id=network_id, focus=focus, evidence=evidence, max_links=max_links,
+                device_types=device_types, device_match=device_match, quality_mode=quality_mode,
+                quality_band=quality_band, per_network=per_network)
+            return {"session_id": session["id"] if session else None, "window_seconds": window_seconds,
+                    "window_start": start, "window_end": end, **result}
+
+    def airtime(self, window_seconds: int = 60, session_id: int | None = None) -> dict:
+        """Estimate channel occupancy from captured 2.4 GHz IEEE 802.15.4 frames.
+
+        frame_length is treated as the captured PSDU length. Six PHY bytes
+        (preamble, SFD and PHR) are added before converting at 250 kbit/s.
+        Device attribution uses the source endpoint only, so a frame is never
+        charged to both its source and destination.
+        """
+        window_seconds = max(10, min(int(window_seconds), 3600))
+        session = self.latest_session()
+        if session_id is None:
+            if not session:
+                return {"window_seconds": window_seconds, "total_airtime_ms": 0.0,
+                        "total_utilization_pct": 0.0, "networks": [], "devices": []}
+            session_id = session["id"]
+        now = time.time()
+        rows = self._query(
+            """SELECT timestamp,pan_id,epid,frame_length,src_device_key,src_name,src_status
+               FROM packets WHERE session_id=? AND timestamp>=? AND timestamp<=?
+                 AND frame_length IS NOT NULL AND frame_length>0
+               ORDER BY timestamp""",
+            (session_id, now - window_seconds, now),
+        )
+        def airtime_ms(frame_length: int) -> float:
+            return ((int(frame_length) + 6) * 8 / 250000.0) * 1000.0
+
+        network_totals: dict[tuple, dict] = {}
+        device_totals: dict[str, dict] = {}
+        total_ms = 0.0
+        for row in rows:
+            duration = airtime_ms(row["frame_length"])
+            total_ms += duration
+            network_key = (row["epid"], row["pan_id"])
+            network = network_totals.setdefault(network_key, {
+                "epid": row["epid"], "pan_id": row["pan_id"],
+                "packets": 0, "airtime_ms": 0.0,
+            })
+            network["packets"] += 1
+            network["airtime_ms"] += duration
+            key = row["src_device_key"] or "unresolved-source"
+            device = device_totals.setdefault(key, {
+                "device_key": row["src_device_key"], "name": row["src_name"],
+                "status": row["src_status"], "packets": 0, "airtime_ms": 0.0,
+            })
+            device["packets"] += 1
+            device["airtime_ms"] += duration
+
+        def finalize(item: dict) -> dict:
+            item["airtime_ms"] = round(item["airtime_ms"], 3)
+            item["utilization_pct"] = round(item["airtime_ms"] / (window_seconds * 1000) * 100, 4)
+            return item
+
+        networks = [finalize(x) for x in network_totals.values()]
+        devices = [finalize(x) for x in device_totals.values()]
+        networks.sort(key=lambda x: x["airtime_ms"], reverse=True)
+        devices.sort(key=lambda x: x["airtime_ms"], reverse=True)
+        return {
+            "window_seconds": window_seconds,
+            "window_end": now,
+            "total_airtime_ms": round(total_ms, 3),
+            "total_utilization_pct": round(total_ms / (window_seconds * 1000) * 100, 4),
+            "sampled_packets": len(rows),
+            "networks": networks,
+            "devices": devices,
+        }
+
     def errors(self, session_id: int | None = None) -> dict:
         if session_id is None:
             session = self.latest_session()
             if not session:
-                return {"malformed": 0, "truncated": 0, "expert": 0, "fcs_status_present": 0}
+                return {"malformed": 0, "truncated": 0, "expert": 0, "fcs_status_present": 0, "incorrect_fcs": 0}
             session_id = session["id"]
         rows = self._query(
             """SELECT SUM(is_malformed) AS malformed,SUM(is_truncated) AS truncated,
                       SUM(has_expert_info) AS expert,
-                      SUM(CASE WHEN fcs_status IS NOT NULL AND fcs_status!='' THEN 1 ELSE 0 END) AS fcs_status_present
+                      SUM(CASE WHEN fcs_status IS NOT NULL AND fcs_status!='' THEN 1 ELSE 0 END) AS fcs_status_present,
+                      SUM(CASE WHEN lower(trim(COALESCE(fcs_status,''))) IN
+                          ('false','0','bad','invalid','incorrect') THEN 1 ELSE 0 END) AS incorrect_fcs
                FROM packets WHERE session_id=?""", (session_id,)
         )
         return {k: (v or 0) for k, v in rows[0].items()}
@@ -175,6 +383,43 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     def packets(limit: int = Query(100, ge=1, le=1000), after_id: int | None = None):
         session = repo.latest_session()
         return repo.packets(limit, session["id"] if session else None, after_id)
+
+    @app.get("/api/device-messages")
+    def device_messages(device_key: str = Query(..., min_length=1, max_length=128),
+                        window_seconds: int = Query(300, ge=0, le=86400)):
+        return repo.device_messages(device_key, window_seconds)
+
+    @app.get("/api/communication")
+    def communication(window_seconds: int = Query(300, ge=0, le=86400),
+                      network_id: str | None = Query(None, max_length=128),
+                      focus: str | None = Query(None, max_length=128),
+                      message_type: str | None = Query(None, max_length=256),
+                      include_broadcasts: bool = True,
+                      min_packets: int = Query(1, ge=1, le=1000000),
+                      max_links: int = Query(30, ge=1, le=100)):
+        return repo.communication(window_seconds, network_id, focus, message_type,
+                                  include_broadcasts, min_packets, max_links)
+
+    @app.get("/api/topology")
+    def topology(window_seconds: int = Query(900,ge=0,le=86400),
+                 network_id: str | None = Query(None,max_length=128),
+                 focus: str | None = Query(None,max_length=128),
+                 evidence: str = Query("all",pattern="^(all|observed|reported)$"),
+                 max_links: int = Query(100,ge=1,le=200),
+                 device_types: str | None = Query(None,max_length=64),
+                 device_match: str = Query("any",pattern="^(any|both)$"),
+                 quality_mode: str = Query("auto",pattern="^(auto|cost|neighbor_lqi|sniffer_lqi|network)$"),
+                 quality_band: str = Query("all",pattern="^(all|good|moderate|poor|unknown)$"),
+                 per_network: bool = False):
+        types = tuple(dict.fromkeys(t.strip() for t in device_types.split(","))) if device_types else ()
+        if not set(types) <= {"coordinator", "router", "end_device", "unknown"}:
+            raise HTTPException(422, "Invalid device_types: use coordinator, router, end_device, unknown")
+        return repo.topology(window_seconds,network_id,focus,evidence,max_links,
+                             types,device_match,quality_mode,quality_band,per_network)
+
+    @app.get("/api/airtime")
+    def airtime(window_seconds: int = Query(60, ge=10, le=3600)):
+        return repo.airtime(window_seconds)
 
     @app.get("/api/errors")
     def errors():

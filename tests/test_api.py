@@ -59,5 +59,25 @@ class DashboardRepositoryTests(unittest.TestCase):
         self.assertEqual(self.repo.errors()["malformed"], 0)
 
 
+    def test_airtime_aggregates_network_and_source_once(self):
+        import time
+        db = sqlite3.connect(self.path)
+        db.execute("""INSERT INTO packets(
+            id,session_id,timestamp,channel,pan_id,epid,frame_length,
+            src_device_key,src_name,src_status,has_expert_info,is_truncated,is_malformed
+        ) VALUES(3,1,?,11,6940,'00124b0001abcdef',100,
+                 '00124b0001abcdef:1b14:d5e0','Sensor A','known',0,0,0)""",
+                   (time.time(),))
+        db.commit()
+        db.close()
+        result = self.repo.airtime(60)
+        self.assertEqual(result["sampled_packets"], 1)
+        self.assertAlmostEqual(result["total_airtime_ms"], 3.392, places=3)
+        self.assertEqual(len(result["networks"]), 1)
+        self.assertEqual(len(result["devices"]), 1)
+        self.assertAlmostEqual(result["devices"][0]["utilization_pct"],
+                               result["total_utilization_pct"], places=4)
+
+
 if __name__ == "__main__":
     unittest.main()
