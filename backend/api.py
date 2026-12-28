@@ -24,11 +24,15 @@ if __package__:
     from .communication import communication_graph
     from .topology import topology_graph
     from .device_history import device_history, history_devices, parse_device_key
+    from .network_health import network_health
+    from .retry_metadata import RETRY_COLUMNS
 else:
     from message_types import MESSAGE_COLUMNS
     from communication import communication_graph
     from topology import topology_graph
     from device_history import device_history, history_devices, parse_device_key
+    from network_health import network_health
+    from retry_metadata import RETRY_COLUMNS
 
 
 def open_db(path: Path) -> sqlite3.Connection:
@@ -121,7 +125,7 @@ class DashboardRepository:
         clause = (" WHERE " + " AND ".join(where)) if where else ""
         params.append(max(1, min(limit, 1000)))
         with closing(open_db(self.db_path)) as db:
-            metadata = self._optional_columns(self._packet_columns(db), MESSAGE_COLUMNS)
+            metadata = self._optional_columns(self._packet_columns(db), (*MESSAGE_COLUMNS,*RETRY_COLUMNS))
         return self._query(
             f"""SELECT id,session_id,timestamp,frame_number,channel,pan_id,epid,
                        frame_length,protocols,nwk_frame_type,aps_cluster,zcl_cluster,
@@ -307,6 +311,21 @@ class DashboardRepository:
             return {"session_id":session["id"] if session else None,"window_seconds":window_seconds,
                     "session":{k:v for k,v in session.items() if k!="now"} if session else None,**result}
 
+    def network_health(self, window_seconds: int = 900, session_id: int | None = None,
+                       quality_mode: str = "auto", change_threshold: int = 3,
+                       retry_threshold_pct: float = 10.0, min_retry_frames: int = 20) -> dict:
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            session=self._history_session(db,session_id)
+            end=float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
+            begin=float(session["started_at"]) if session else end
+            start=min(end,max(begin,end-window_seconds) if window_seconds else begin)
+            result=network_health(db,session["id"] if session else -1,start,end,quality_mode=quality_mode,
+                                  change_threshold=change_threshold,retry_threshold_pct=retry_threshold_pct,
+                                  min_retry_frames=min_retry_frames)
+            return {"session_id":session["id"] if session else None,"window_seconds":window_seconds,
+                    "session":{k:v for k,v in session.items() if k!="now"} if session else None,**result}
+
     def airtime(self, window_seconds: int = 60, session_id: int | None = None) -> dict:
         """Estimate channel occupancy from captured 2.4 GHz IEEE 802.15.4 frames.
 
@@ -473,6 +492,16 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
                                 peer_address: int | None = Query(None,ge=0,le=65527),
                                 max_peers: int = Query(12,ge=1,le=30)):
         return repo.device_history(device_key,window_seconds,session_id,peer_address,max_peers)
+
+    @app.get("/api/network-health")
+    def network_health_endpoint(window_seconds: int = Query(900,ge=0,le=86400),
+                                session_id: int | None = Query(None,ge=1),
+                                quality_mode: str = Query("auto",pattern="^(auto|cost|neighbor_lqi)$"),
+                                change_threshold: int = Query(3,ge=1,le=10000),
+                                retry_threshold_pct: float = Query(10.0,gt=0,le=100),
+                                min_retry_frames: int = Query(20,ge=1,le=100000)):
+        return repo.network_health(window_seconds,session_id,quality_mode,
+                                   change_threshold,retry_threshold_pct,min_retry_frames)
 
     @app.get("/api/airtime")
     def airtime(window_seconds: int = Query(60, ge=10, le=3600)):

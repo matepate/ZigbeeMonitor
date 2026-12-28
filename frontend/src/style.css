@@ -69,3 +69,35 @@
 .history-records .table-wrap{margin-top:10px}
 @media(max-width:900px){.history-quality-grid{grid-template-columns:minmax(0,1fr)}.history-latest,.history-change-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .history-chart-host{width:100%;min-width:0;max-width:100%;overflow:hidden}
+
+/* Network health: evidence-first diagnostics and coordinator comparison. */
+.health-window{color:#91a4b7;font-size:11px;margin:10px 0}
+.health-thresholds{border:1px solid #293d49;border-radius:7px;padding:10px 12px;color:#a6bbc9;font-size:12px;background:#101a22}
+.health-thresholds summary{cursor:pointer}
+.health-thresholds .footnote{margin:8px 0 2px}
+.health-summary>button{appearance:none;text-align:left;background:#101a22;border:1px solid #293d49;border-radius:8px;padding:12px 14px;min-width:0;color:#e8eef3;cursor:pointer}
+.health-summary>button.active,.health-network-card.active{border-color:#54c6a5;background:#18312f}
+.health-summary>button:focus-visible,.health-network-card:focus-visible{outline:2px solid #54c6a5;outline-offset:2px}
+.health-summary>button:hover,.health-network-card:hover{border-color:#54c6a5}
+.health-summary>button span,.health-summary>button small{display:block;color:#a6bbc9;font-size:11px;line-height:1.45}
+.health-summary>button strong small{display:inline}
+.health-summary>button strong{margin:6px 0}
+.health-warn,.health-summary strong.health-warn{color:#e1b45c}
+.health-poor,.health-summary strong.health-poor{color:#ed8282}
+.health-good{color:#54c6a5}.health-moderate{color:#e1b45c}.health-muted{color:#91a4b7}
+.health-network-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px}
+.health-network-card{text-align:left;min-width:0;display:grid;gap:8px;background:#101a22;color:#e8eef3;border:1px solid #293d49;border-radius:8px;padding:13px;font:inherit;cursor:pointer}
+.health-network-title{min-width:0;overflow-wrap:anywhere;display:grid;gap:3px}
+.health-network-card small{color:#91a4b7;font-size:10px}
+.health-network-score b{font:500 24px "DM Mono",monospace}.health-network-score span{color:#a6bbc9;font-size:11px}
+.health-network-track{border-radius:3px;background:#293b46;height:5px;overflow:hidden}.health-network-track i{height:100%;display:block;background:#e1b45c;border-radius:3px}
+.health-network-counts{display:grid;gap:5px;font-size:11px;color:#a6bbc9}.health-network-counts span{display:flex;align-items:center;gap:5px}.health-network-counts b{margin-left:auto;color:#e8eef3}
+.health-dot{height:7px;width:7px;border-radius:50%;display:inline-block}.health-dot.poor{background:#ed8282}.health-dot.routes{background:#e1b45c}.health-dot.repeat{background:#b59ce6}
+.health-filters input{background:#0e1921;border:1px solid #2b3e4a;border-radius:6px;padding:10px;color:#e8eef3;font:12px "DM Sans",sans-serif;min-width:0}
+.health-table{max-height:590px}.health-table th{position:sticky;top:0;z-index:1;background:#17242e}
+.health-table td{white-space:normal;vertical-align:top;min-width:112px;max-width:320px;overflow-wrap:anywhere}.health-table td:first-child{min-width:190px}
+.health-device-name{font-weight:600}.health-tag,.health-flag{display:inline-block;border:1px solid #36515d;border-radius:4px;padding:3px 6px;font-size:10px;line-height:1.35;color:#a6bbc9}
+.health-tag.attention{border-color:#816334;color:#e1b45c;background:#3a2f1e}.health-tag.no_flags{border-color:#387866;color:#54c6a5;background:#18332c}
+.health-flags{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}
+.health-flag.poor_link{color:#ed8282;border-color:#76494e}.health-flag.frequent_routes{color:#e1b45c;border-color:#816334}.health-flag.retransmissions{color:#c7b1ee;border-color:#665785}
+.health-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:11px;color:#91a4b7;margin:9px 0}.health-pagination button:disabled{opacity:.42;cursor:not-allowed}

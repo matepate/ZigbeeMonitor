@@ -135,3 +135,19 @@ History is based on existing SQLite data and refreshes the latest capture;
 older capture sessions are viewed separately. Measurements are not
 interpolated and routing observations are not proof of routing-table changes.
 See the root README for the API, precise comparison rules and limitations.
+
+### Network health overview
+
+The new top-level panel compares coordinator networks and highlights devices
+with poor reported links, frequent observed route changes, or an elevated
+suspected MAC repeat rate. Filter by capture session, coordinator, time,
+reported-quality mode, status/evidence or device name. Summary and coordinator
+cards act as filters. Adjustable thresholds, sample coverage, sorting and
+pagination help prioritize investigations. Click History to open device
+link/routing history in the selected capture session and window.
+
+The retry detector requires MAC sequence/ACK-request/type and a validated FCS
+fingerprint, so restart the upgraded capture supervisor to record these.
+Old capture sessions show N/A for retries. Missing evidence is explicitly
+limited, not healthy. See the root README for threshold semantics,
+calculation rules, API and limitations.

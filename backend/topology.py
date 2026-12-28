@@ -24,7 +24,7 @@ def valid_address(a):
 
 def topology_graph(db: sqlite3.Connection, session_id: int, start: float, end: float,
                    *, network_id: str | None, focus: str | None,
-                   evidence: str, max_links: int, device_types: tuple[str, ...] = (),
+                   evidence: str, max_links: int | None, device_types: tuple[str, ...] = (),
                    device_match: str = "any", quality_mode: str = "auto",
                    quality_band: str = "all", per_network: bool = False) -> dict:
     columns = {row[1] for row in db.execute("PRAGMA table_info(packets)")}
@@ -259,7 +259,7 @@ def topology_graph(db: sqlite3.Connection, session_id: int, start: float, end: f
     shown = []
     for l in matching:
         net = networks[l["network_id"]]
-        if (net["shown_links"] if per_network else len(shown)) >= max_links:
+        if max_links is not None and (net["shown_links"] if per_network else len(shown)) >= max_links:
             continue
         shown.append(l)
         net["shown_links"] += 1

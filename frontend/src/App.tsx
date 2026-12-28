@@ -4,6 +4,7 @@ import DeviceMessages from "./DeviceMessages";
 import CommunicationGraph from "./CommunicationGraph";
 import RoutingTopology from "./RoutingTopology";
 import DeviceHistory, { HistoryRequest } from "./DeviceHistory";
+import NetworkHealth from "./NetworkHealth";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
@@ -23,8 +24,8 @@ export default function App() {
   const [filter, setFilter] = useState("");
   const [selectedDevice, setSelectedDevice] = useState("");
   const [historyRequest,setHistoryRequest]=useState<HistoryRequest|null>(null);
-  const openHistory=useCallback((key:string,peer?:number)=>{
-    setHistoryRequest(old=>({device:key,peer,nonce:(old?.nonce||0)+1}));
+  const openHistory=useCallback((key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>{
+    setHistoryRequest(old=>({device:key,peer,windowSeconds,sessionId,nonce:(old?.nonce||0)+1}));
     document.getElementById("device-history")?.scrollIntoView({behavior:"smooth",block:"start"});
   },[]);
   const openDevice = useCallback((key:string)=>{setSelectedDevice(key);document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}, []);
@@ -110,6 +111,7 @@ export default function App() {
       <Metric label="Devices resolved" value={devices.length} sub="Cross-layer device identities"/>
       <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
     </section>
+    <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>
     <section className="grid-two">
       <Panel title="Packet activity" note="Recent packets received by the dashboard">
         <ReactECharts option={chartOption} style={{height: 245}} notMerge lazyUpdate/>

@@ -1258,3 +1258,155 @@ The capture supervisor need not be restarted for this feature if it is
 already running a release that records the routing metadata. Preserve the
 SQLite database. The API reads stored history rather than generating a new
 capture or rebuilding previous sessions.
+
+## Network health overview
+
+The dashboard now has a **Network health overview** near the top. Choose the
+latest capture or a historical session, time window (15 minutes, hour, six
+hours, 24 hours, entire session), coordinator and reported-quality metric.
+Live results refresh every 15 seconds. The summary cards and coordinator
+cards filter the device diagnostics table, where you can also search by
+device or address, sort by quality/change/repeat rate/count, and page results.
+
+The overview combines three independent evidence categories; devices can
+have several flags. The default thresholds are deliberately configurable:
+these are operational investigation thresholds, not standardized Zigbee
+reliability grades.
+
+| Evidence | Default alert threshold |
+| --- | --- |
+| Poor reported link | At least one peer with reported neighbor LQI 0–84, or reported cost 5–7 in the selected metric |
+| Frequent routing changes | At least 3 observed hop transitions **or** 3 advertised source-route transitions in the selected window |
+| Elevated suspected MAC retransmissions | At least 10% suspected repeats among at least 20 eligible captured transmissions |
+
+Auto chooses reported neighbor LQI where available for a peer pair, otherwise
+reported link cost, exactly as the topology graph. Both endpoints of a poor
+pair are shown as involved; the monitor does not claim either endpoint caused
+the problem. The displayed worst peer is chosen by quality band first, then
+by metric (neighbor LQI before cost), then by value within that metric.
+The asterisk indicates one reported direction only. Mean outgoing sniffer LQI
+is shown separately as capture reception, never used to flag a poor
+inter-device link.
+
+Routing changes use the same flow-specific rules as the per-device history:
+a new observed next hop, last hop, forwarded next hop, or advertised source
+route compared with the previous observation of the same logical
+source/destination pair. Initial observations and Route Record prefixes are
+not changes. Hop transitions and advertised-route transitions are kept
+separate because two observations could describe the same underlying change.
+Changes count within the selected window; choose a different threshold if a
+longer window is selected. They do not prove a routing-table update, parent
+change, or failure.
+
+### Passive MAC retransmission estimate
+
+The previous database did not retain the MAC sequence number, frame type,
+ACK-request flag or FCS value. The updated capture normalizer and SQLite
+writer store four new nullable columns:
+
+`mac_seq`, `mac_frame_type`, `mac_ack_request`, `mac_fcs`.
+
+The last is a width-tagged 16- or 32-bit checksum fingerprint and is stored
+only if TShark explicitly indicates that FCS is valid. These are small MAC
+header/checksum fields, not application payloads or decryption keys.
+The analyzer recognizes both flat and nested EK fields from Wireshark
+(`wpan.seq_no`, `wpan.seqno_suppression`, `wpan.frame_type`,
+`wpan.ack_request`, `wpan.fcs`, `wpan.fcs32`, `wpan.fcs_ok`).
+
+A captured MAC frame is eligible for the estimate only if it:
+
+- Has a resolved, consistent EPID/PAN and two different valid short unicast
+  MAC addresses, and is not explicitly bad-FCS, truncated, or malformed.
+- Is a MAC Data or Command frame with ACK requested.
+- Has a usable 8-bit MAC sequence number, positive frame length and explicitly
+  valid FCS fingerprint.
+
+A later eligible frame is counted as a **suspected MAC repeat** when the same
+physical transmitter and directed MAC receiver, MAC type, sequence number,
+frame length and checksum fingerprint are observed again within one second,
+with no intervening different valid scoped transmission observed from that
+transmitter. The first observation is not a repeat. The detector is scoped
+to one capture session and EPID/PAN, not to the logical Zigbee originator.
+Equal capture timestamps are allowed (some sniffers have coarse timestamps).
+A missing/suppressed sequence number or missing FCS makes a frame ineligible,
+not a zero-retry observation. MAC ACK frames are not counted. Broadcasts are
+not counted. An observed intervening ineligible transmission resets the chain.
+
+The rate is suspected repeats divided by **eligible captured frames**. It is
+not the driver's retry counter, packet loss, a delivery success rate, or an
+estimate of all transmitted frames. A receiver may have acknowledged a
+frame the sniffer missed; a repeat may be a duplicate capture or checksum
+collision. Some real retries are not seen or cannot be identified; APS/NWK
+application-layer retransmissions are not counted separately. The one-second
+interval is an intentionally conservative heuristic, not a standardized
+retry timeout. A small sample is shown as limited evidence and does not
+raise a repeat-rate alert unless the sample threshold is met.
+
+### Reading health results
+
+- **Needs attention:** one or more alert thresholds are met.
+- **No flags:** all three evidence categories meet minimum coverage, with no
+  configured alert triggered. This does not certify the device as healthy.
+- **Limited evidence:** no alert is triggered, but at least one category has
+  insufficient data. A flagged device can also have limited coverage.
+  Inactive configured devices are included rather than silently assumed
+  healthy. Missing quality, route comparison or retry sample is not zero.
+- Coordinator cards show counts of involved devices, not distinct radio
+  links; categories may overlap. The repeat rate in a coordinator card is
+  weighted by eligible captured transmissions, not an average of device rates.
+- Each device's History button opens the corresponding device and peer in
+  the existing link/routing history, retaining the selected session and time
+  range. If no reported peer exists, the most repeated receiver is selected
+  when available. It is a link/route investigation view, not a separate
+  retransmission timeline.
+
+The health backend uses one read-only SQLite snapshot: it aggregates all
+available topology links without the topology panel's graph size limit, then
+streams scoped packets once for flow transitions and suspected MAC repeats.
+It does not run the entire per-device history query for every device.
+
+### Upgrade and verify
+
+Keep your existing SQLite database, names map and key file; no export or
+manual database migration is needed. Stop the capture supervisor cleanly,
+copy the updated project files, restart capture using the previous arguments,
+then restart the FastAPI API and frontend. The capture writer creates missing
+nullable columns automatically and begins a new capture session. Historical
+rows remain unchanged: they still support quality/routing analysis but
+cannot produce historical retry estimates from identifiers that were not
+recorded. If a sniffer or TShark build does not provide sequence, ACK request
+and valid FCS fields, the repeat rate remains unavailable. No active Zigbee
+probing or additional capture is performed.
+
+Check whether the latest session contains eligible MAC fingerprints
+(with the updated supervisor running):
+
+```bash
+sqlite3 data/zigbee_monitor.sqlite3 \
+  "SELECT COUNT(*) AS frames, COUNT(mac_seq) AS with_dsn, COUNT(mac_fcs) AS valid_fingerprints FROM packets WHERE session_id=(SELECT MAX(id) FROM capture_sessions);"
+```
+
+The `/api/network-health` endpoint accepts window_seconds (0 for full
+session, default 900), optional session_id, quality_mode (auto/cost/
+neighbor_lqi, default auto), change_threshold (default 3),
+retry_threshold_pct (default 10), and min_retry_frames (default 20).
+Its response returns all matching network and device evidence, coverage,
+flags and counts, while the UI filters and paginates locally.
+
+```text
+GET /api/network-health?window_seconds=900&quality_mode=auto&change_threshold=3&retry_threshold_pct=10&min_retry_frames=20
+```
+
+The existing capture/API endpoints and Wireshark plugin remain compatible.
+Keep private coordinator data out of source control: `.gitignore` now
+also matches `nvbackup*`, `shepherd*`, and `objects.jsonl` in any directory.
+These files may contain sensitive keys or device details; ignore rules do not
+remove files that were already tracked or erase previous Git history.
+
+Reference for the MAC fields: Wireshark IEEE 802.15.4 display-filter reference,
+https://www.wireshark.org/docs/dfref/w/wpan.html .
+
+The packet API also includes the four optional MAC fields, allowing diagnostic
+inspection of their availability without exposing decrypted payloads. Entire
+session queries over long captures may take longer; the default health
+window is 15 minutes.

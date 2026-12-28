@@ -9,7 +9,7 @@ type Kind="outgoing_next_hop"|"incoming_last_hop"|"forwarded_next_hop"|"advertis
 type Change={kind:Kind;timestamp:number;source:number;destination:number;previous:number[];current:number[];previous_seen:number};
 type RecordPath={timestamp:number;source:number;destination:number;path:number[];reaches_destination:boolean};
 type History={session_id:number|null;session:Session|null;device_key:string;device_name:string;address:number;epid:string;pan_id:number;window_start:number;window_end:number;bucket_seconds:number;buckets:number[];peers:Peer[];series:{address:number;points:Point[]}[];observed_frames:number;legacy_frames:number;metadata_packets:number;metadata_supported:boolean;observations:Record<string,number>;route_changes:Record<Kind,number>;flow_baselines:Record<Kind,number>;events:Change[];event_count:number;change_timeline:({timestamp:number}&Partial<Record<Kind,number>>)[];route_records:RecordPath[];route_record_count:number;names:Record<string,string>};
-export type HistoryRequest={device:string;peer?:number;nonce:number};
+export type HistoryRequest={device:string;peer?:number;windowSeconds?:number;sessionId?:number;nonce:number};
 
 const kinds:Kind[]=["outgoing_next_hop","incoming_last_hop","forwarded_next_hop","advertised_route"];
 const titles:Record<Kind,string>={outgoing_next_hop:"Outgoing next hop",incoming_last_hop:"Incoming last hop",forwarded_next_hop:"Forwarded next hop",advertised_route:"Advertised source route"};
@@ -82,7 +82,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
   // Open a history directly from any current topology/message detail view.
   useEffect(()=>{
     if(!request)return;
-    setSession(0);setDevice(request.device);setPeer(request.peer);setEventFilter("all");setChartRevision(v=>v+1);
+    setSession(request.sessionId||0);setDevice(request.device);setPeer(request.peer);if(request.windowSeconds!==undefined)setSeconds(request.windowSeconds);setEventFilter("all");setChartRevision(v=>v+1);
   },[request]);
 
   useEffect(()=>{

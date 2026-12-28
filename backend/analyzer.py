@@ -15,9 +15,11 @@ from typing import Any
 if __package__:
     from .message_types import MESSAGE_COLUMNS, classify_message
     from .topology_metadata import extract_topology
+    from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
     from message_types import MESSAGE_COLUMNS, classify_message
     from topology_metadata import extract_topology
+    from retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 
 SPECIAL_NWK = {
     0xFFFB: "Broadcast to low-power routers",
@@ -145,6 +147,7 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
 
     return {
         **classify_message(layers),
+        **extract_retry_metadata(layers),
         "topology_metadata": extract_topology(layers, parse_int),
         "timestamp": timestamp if timestamp is not None else time.time(),
         "frame_number": parse_int(get_field(layers, "frame_frame_number", "frame.number")),
@@ -357,7 +360,7 @@ class StatsStore:
         self._ensure_column("src_pan_id", "INTEGER")
         self._ensure_column("dst_pan_id", "INTEGER")
         self._ensure_column("topology_metadata", "TEXT")
-        for column, sql_type in MESSAGE_COLUMNS.items():
+        for column, sql_type in {**MESSAGE_COLUMNS,**RETRY_COLUMNS}.items():
             self._ensure_column(column, sql_type)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_src_key ON packets(session_id,src_device_key,timestamp)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_dst_key ON packets(session_id,dst_device_key,timestamp)")
@@ -398,8 +401,8 @@ class StatsStore:
               nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
               src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
               lqi,rssi,fcs_status,coordinator_name,has_expert_info,is_truncated,is_malformed,
-              src_pan_id,dst_pan_id,topology_metadata,{",".join(MESSAGE_COLUMNS)}
-            ) VALUES ({",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS)))})""",
+              src_pan_id,dst_pan_id,topology_metadata,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)}
+            ) VALUES ({",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],
@@ -412,6 +415,7 @@ class StatsStore:
                 packet.get("src_pan_id"), packet.get("dst_pan_id"),
                 json.dumps(packet.get("topology_metadata") or {},separators=(",",":")),
                 *(packet.get(column) for column in MESSAGE_COLUMNS),
+                *(packet.get(column) for column in RETRY_COLUMNS),
             ),
         )
         self.counters["packets"] += 1

@@ -39,11 +39,11 @@ def bucket_interval(start, end):
     return next((i for i in INTERVALS if i >= needed), math.ceil(needed/86400)*86400)
 
 
-def _scoped(db):
+def _scoped(db, extra_columns=()):
     columns = {r[1] for r in db.execute("PRAGMA table_info(packets)")}
     def col(name):
         return name if name in columns else f"NULL AS {name}"
-    extra = ",".join(col(n) for n in ("src_pan_id","dst_pan_id","topology_metadata"))
+    extra = ",".join(col(n) for n in ("src_pan_id","dst_pan_id","topology_metadata",*extra_columns))
     cte = f"""WITH window AS (
         SELECT id,epid,pan_id,timestamp,src_mac16,dst_mac16,src_nwk,dst_nwk,
         src_name,dst_name,src_device_key,dst_device_key,lqi,fcs_status,is_malformed,is_truncated,{extra}
@@ -86,6 +86,27 @@ def history_devices(db, session):
     return sorted(({"device_key":f"{e}:{p:04x}:{a:04x}","name":n or f"Unknown 0x{a:04X}","pan_id":p,"epid":e,"address":a}
                    for (e,p,a),n in names.items() if valid_address(a) and isinstance(p,int) and 0<=p<65535 and re.fullmatch(r"[0-9a-f]{16}",e)),
                   key=lambda r:(r["pan_id"],r["epid"],r["name"].casefold(),r["address"]))
+
+
+# These helpers are shared by the device-history and network-health scans.
+# Keep flow-specific route comparisons identical in both views.
+def hop_observations(row):
+    s,d,ms,md=(row[k] for k in ("src_nwk","dst_nwk","src_mac16","dst_mac16"))
+    if not (valid_address(s) and valid_address(d) and s!=d and valid_address(ms) and valid_address(md) and ms!=md):
+        return
+    yield ms, "outgoing_next_hop" if s==ms else "forwarded_next_hop", (s,d), (md,)
+    if md==d:
+        yield md,"incoming_last_hop",(s,d),(ms,)
+
+
+def advertised_observations(row, meta):
+    s,d=row["src_nwk"],row["dst_nwk"]
+    if not valid_address(s) or not valid_address(d) or s==d:
+        return
+    path=meta.get("source_route")
+    if isinstance(path,list) and path and all(valid_address(a) for a in path) and len(set([s,*path,d]))==len(path)+2:
+        for endpoint in (s,d):
+            yield endpoint,"advertised_route",(s,d),tuple([s,*path,d])
 
 
 def device_history(db, session_id, start, end, device_key, *, peer_address=None, max_peers=12):
@@ -177,12 +198,9 @@ def device_history(db, session_id, start, end, device_key, *, peer_address=None,
       AND ((src_mac16=? OR dst_mac16=?) OR (topology_metadata IS NOT NULL AND topology_metadata<>'{{}}'))
       ORDER BY timestamp,id""",(*args,address,address)):
         ts=r["timestamp"];t=bucket(ts);s,d=r["src_nwk"],r["dst_nwk"];ms,md=r["src_mac16"],r["dst_mac16"]
-        unicast=valid_address(ms) and valid_address(md) and ms!=md
-        if valid_address(s) and valid_address(d) and s!=d and unicast:
-            if ms==address:
-                observe("outgoing_next_hop" if s==address else "forwarded_next_hop",(s,d),(md,),ts)
-            if md==address and d==address:
-                observe("incoming_last_hop",(s,d),(ms,),ts)
+        for who,kind,flow,path in hop_observations(r):
+            if who==address:
+                observe(kind,flow,path,ts)
         if not r["topology_metadata"] or r["topology_metadata"]=="{}":
             continue
         try:
@@ -219,10 +237,10 @@ def device_history(db, session_id, start, end, device_key, *, peer_address=None,
                 b["lqi_reports"][s]={"reporter":s,"lqi":lqi,"last_seen":ts}
                 p["last_seen"]=max(p["last_seen"] or 0,ts)
         if valid_address(d) and s!=d and address in (s,d):
-            path=meta.get("source_route")
-            if isinstance(path,list) and path and all(valid_address(a) for a in path) and len(set([s,*path,d]))==len(path)+2:
-                relevant=True
-                observe("advertised_route",(s,d),tuple([s,*path,d]),ts)
+            for who,kind,flow,path in advertised_observations(r,meta):
+                if who==address:
+                    relevant=True
+                    observe(kind,flow,path,ts)
             path=meta.get("route_record")
             if isinstance(path,list) and all(valid_address(a) for a in path) and len(set([s,*path]))==len(path)+1 and d not in path:
                 relevant=True
