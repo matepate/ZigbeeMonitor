@@ -1507,3 +1507,140 @@ The existing capture workflow, plugin, and ignore rules remain unchanged.
 
 Run regression tests with `python -m unittest discover -s tests -q` and
 the frontend production build with `cd frontend && npm run build`.
+
+## Comparing historical channel airtime with network health
+
+The **Network health over time** panel now also plots captured channel airtime
+on the same time grid as MAC repeats, routing changes and poor reported links.
+Use the existing session, time range, bucket size and coordinator/device
+selectors. This works with live and already recorded sessions, including
+sessions before the retransmission metadata upgrade (retries remain unavailable
+if their required identifiers were not recorded).
+
+### Reading the four synchronized plots
+
+The white line in the airtime plot is the estimated total channel utilization
+from **every captured frame with a recorded positive length**, including
+broadcasts, ACKs, foreign/unknown-network frames, malformed/truncated frames and
+bad-FCS frames. Gray dashes show airtime that could not safely be attributed to
+a resolved network. Colored lines show each selected coordinator network's
+attributed airtime, or each selected device's physical short-MAC transmitter
+airtime. A relay's actual transmission is assigned to the relay, not its
+logical NWK originator. Network attribution includes broadcast transmissions;
+it excludes explicit bad FCS, malformed/truncated frames, inconsistent PAN
+IDs and unresolved EPIDs. Unattributed is not synonymous with foreign traffic.
+
+The estimate is compatible with the live channel estimator:
+(frame length + 6 PHY bytes) * 8 / 250000 seconds, divided by the actual
+duration in seconds covered by the bucket. A frame's estimated airtime is
+counted once in the channel total in the bucket containing its timestamp.
+Within a resolved network a frame is credited to at most one physical MAC
+source. Network and device scope curves overlap by definition; do not sum them
+as independent contributions.
+
+First/last partial buckets use their actual elapsed duration, not a full
+nominal bucket. The tooltip shows captured versus length-bearing packet counts.
+If some captured frames lack lengths the graph shows the estimated portion
+and a hollow marker; a nonempty bucket with no known lengths has unavailable
+airtime. A silent capture bucket shows zero *observed* airtime, which is not
+proof that the channel was idle. No measurement is interpolated.
+
+The estimate does not include unseen transmissions, energy from Wi-Fi or
+other radios, CCA busy time, backoff or interframe gaps. The sniffer can miss
+packets, and duplicated or overlapping frame observations and inaccurate
+lengths can cause the estimated occupancy to exceed 100%. The chart retains
+that raw estimate rather than silently clamping it.
+
+### Correlation / high versus low utilization
+
+The **Airtime and health correlation** section uses synchronized full
+buckets from the selected capture session and time window. Choose:
+
+- **Compare air load:** total captured channel (default), other captured
+  airtime (total minus reliably attributed selected-scope airtime), or the
+  selected network/device's own attributed airtime. The "other traffic"
+  comparison helps investigate whether a scope's problems coincide with load
+  elsewhere, but unresolved traffic may belong to the selected scope.
+- **Scatter plot:** suspected MAC repeat rate, observed hop change rate or
+  advertised source-path change rate. Each point represents a bucket and
+  hovering reveals its time, airtime and exact health numerator/denominator.
+  Colors identify the selected networks or devices.
+- **High airtime threshold:** starts at 5%, adjustable down to 0.01%.
+  This is a user-defined comparison boundary, not a standardized Zigbee
+  congestion or safety limit.
+- **Minimum route comparisons:** defaults to 5 per bucket and can be
+  adjusted. Retransmission sample minimum follows the existing network
+  health alert setting.
+
+The synchronized time plots retain the original absolute route change
+counts. For correlation, routing changes are **normalized by the number of
+comparable flow observations in each bucket**, because busy networks create
+more opportunities for observed changes. Observed hop and advertised path
+rates are calculated separately, and network values sum device transitions
+and comparisons, not unique route repairs. The MAC rate uses suspected
+repeats / eligible captured transmissions. These are passive estimates,
+not device-internal retry counters.
+
+The table reports Pearson's r (linear same-bucket association from -1 to +1)
+and the number of paired buckets for each scope and health metric. The
+coefficient is unweighted across buckets: a bucket is one paired observation.
+At least five eligible paired buckets and variation in both measurements are
+required. Insufficient/constant data yields N/A instead of a misleading zero.
+No p-values or causal conclusions are reported; consecutive time buckets
+can be dependent. Results always use the full selected time window, not
+just the zoomed portion of the synchronized graph.
+
+The two utilization groups show denominator-weighted health rates, bucket
+counts and raw numerator/denominator totals below and at/above the threshold.
+Empty groups yield N/A. Correlations omit partial-duration buckets, buckets
+with missing frame lengths, no captured frames or estimated channel load
+over 100%, and buckets without enough eligible health observations. The
+original timeline still displays available estimates for these buckets.
+
+**Correlation is not causation**: retransmitted frames increase airtime
+themselves, and traffic demand, link quality, unobserved interference and
+device behavior may all affect both quantities.
+
+### API and performance
+
+The existing health history API remains backward compatible. Requests with
+include_timeline=true automatically include historical airtime (no separate
+endpoint or additional request is needed):
+
+```text
+GET /api/network-health?window_seconds=3600&include_timeline=true&timeline_bin_seconds=60
+```
+
+The timeline object has a new airtime object with bit_rate (250000),
+phy_overhead_bytes (6), device_attribution (physical_mac_tx) and points
+in the exact order of timeline.buckets. Each channel point includes
+timestamp, duration_seconds, full_bucket, length_coverage_complete,
+packets, length_packets, airtime_ms, utilization_pct, and an unattributed
+object with the same four count/airtime measures. Each network or selected
+device timeline point adds an airtime object with packets, length_packets,
+airtime_ms and utilization_pct. All percentages are percentages of elapsed
+bucket time, not shares of observed traffic; unavailable percentages are
+JSON null. Correlation metrics and comparison groups are derived in the
+frontend from these raw counts and percentages, without additional API calls.
+
+The timeline's airtime calculation performs one additional SQL aggregation
+over the same session and time window within the existing read-only SQLite
+snapshot. It doesn't perform a per-device or per-bucket query. The existing
+live /api/airtime response and attribution are unchanged; historical device
+attribution is deliberately physical-MAC TX to match the health detector.
+
+### Upgrade and validation
+
+No capture-supervisor change, new dependency, database migration or
+additional Zigbee probe is necessary when upgrading from the health timeline
+release. Keep your database and configuration, replace the project source,
+restart FastAPI and Vite (or rebuild the static production frontend).
+
+Regression and correlation tests:
+
+```bash
+python -m unittest discover -s tests -q
+cd frontend
+node --test tests/healthCorrelation.test.cjs
+npm run build
+```

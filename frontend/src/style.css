@@ -111,3 +111,12 @@
 .health-trend-legend i{width:9px;height:9px;min-width:9px;border-radius:50%}
 .health-trend-missing{margin:4px 12px 0;color:#91a4b7;font-size:11px}
 .health-trend-open{margin-top:5px;display:block}
+
+.health-correlation{margin:18px 0 12px;min-width:0}
+.health-correlation-table{max-height:480px}
+.health-correlation-table td{vertical-align:top;white-space:normal;overflow-wrap:anywhere;min-width:92px}
+.health-correlation-table td:first-child{min-width:160px;max-width:320px}
+.health-correlation-table th{position:sticky;top:0;background:#17242e;z-index:1}
+.health-correlation-scope{display:inline-flex;align-items:baseline;gap:7px;line-height:1.35}
+.health-correlation-scope i{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%}
+.health-airtime-note{padding:0 12px 8px}

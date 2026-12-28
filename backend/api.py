@@ -25,6 +25,7 @@ if __package__:
     from .topology import topology_graph
     from .device_history import device_history, history_devices, parse_device_key
     from .network_health import network_health
+    from .airtime_history import frame_airtime_ms
     from .retry_metadata import RETRY_COLUMNS
 else:
     from message_types import MESSAGE_COLUMNS
@@ -32,6 +33,7 @@ else:
     from topology import topology_graph
     from device_history import device_history, history_devices, parse_device_key
     from network_health import network_health
+    from airtime_history import frame_airtime_ms
     from retry_metadata import RETRY_COLUMNS
 
 
@@ -363,14 +365,11 @@ class DashboardRepository:
                ORDER BY timestamp""",
             (session_id, now - window_seconds, now),
         )
-        def airtime_ms(frame_length: int) -> float:
-            return ((int(frame_length) + 6) * 8 / 250000.0) * 1000.0
-
         network_totals: dict[tuple, dict] = {}
         device_totals: dict[str, dict] = {}
         total_ms = 0.0
         for row in rows:
-            duration = airtime_ms(row["frame_length"])
+            duration = frame_airtime_ms(row["frame_length"])
             total_ms += duration
             network_key = (row["epid"], row["pan_id"])
             network = network_totals.setdefault(network_key, {

@@ -169,3 +169,18 @@ weighted by eligible frames and coordinator route totals sum per-device
 transitions, not unique repairs. Old captures without retry identifiers
 cannot reconstruct those rates. No capture restart is required when
 upgrading from the health overview; restart the API and frontend.
+
+## Historical channel airtime and health correlation
+
+The health history has an aligned captured-airtime plot above the three
+health plots. White shows all captured airtime, gray shows unassigned network
+airtime, and each selected network/device has a colored contribution.
+Historical device airtime is the actual physical short MAC transmitter.
+The comparison section displays an interactive scatter plot, per-scope
+Pearson correlations and denominator-weighted low/high utilization rates.
+Choose total, other or own captured airtime, a health metric, a threshold
+and a minimum route-comparison sample. Partial or unusable buckets are
+excluded from correlation, while the graphs retain available observations.
+Correlation is descriptive, not a causal diagnosis. No new dependencies
+are required; run the isolated statistics tests with
+`node --test tests/healthCorrelation.test.cjs` after installing the frontend.

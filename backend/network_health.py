@@ -14,12 +14,14 @@ if __package__:
     from .topology import topology_graph, valid_address
     from .topology_quality import VALID_TYPES
     from .health_timeline import HealthTimeline
+    from .airtime_history import add_airtime_history
     from .retry_metadata import RETRY_COLUMNS, RETRY_WINDOW_SECONDS, retry_signature
 else:
     from device_history import _scoped, _snapshot_names, hop_observations, advertised_observations
     from topology import topology_graph, valid_address
     from topology_quality import VALID_TYPES
     from health_timeline import HealthTimeline
+    from airtime_history import add_airtime_history
     from retry_metadata import RETRY_COLUMNS, RETRY_WINDOW_SECONDS, retry_signature
 
 KINDS=("outgoing_next_hop","incoming_last_hop","forwarded_next_hop","advertised_route")
@@ -232,7 +234,10 @@ def network_health(db, session_id, start, end, *, quality_mode="auto",
     for stats in [total,*nets.values()]:
         stats["retry_pct"]=round(100*stats["suspected_retries"]/stats["retry_eligible"],2) if stats["retry_eligible"] else None
     ranked=sorted(devices.values(),key=lambda d:(-len(d["flags"]),-d["poor_links"],-max(d["hop_changes"],d["advertised_changes"]),-d["suspected_retries"],d["name"].casefold(),d["device_key"]))
-    return {**({"timeline":timeline.finish(nets,devices)} if timeline is not None else {}),
+    history = timeline.finish(nets,devices) if timeline is not None else None
+    if history is not None:
+        add_airtime_history(db,session_id,history)
+    return {**({"timeline":history} if history is not None else {}),
             "window_start":start,"window_end":end,"quality_mode":quality_mode,
             "thresholds":{"changes":change_threshold,"retry_pct":retry_threshold_pct,"min_retry_frames":min_retry_frames,"retry_window_seconds":RETRY_WINDOW_SECONDS},
             "retry_schema_available":set(RETRY_COLUMNS)<=cols,"window_packets":graph["window_packets"],
