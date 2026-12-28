@@ -121,3 +121,17 @@ The source-route table is not filtered by link quality. The updated exporter
 can place ioBroker's assigned name and model on separate node-label lines;
 the full label remains available in tooltips and link details. See the root
 README for the optional objects database export.
+
+### Per-device history
+
+Below routing topology, select the capture session, a device and the time
+window. The panel includes a peer-activity chart, directional reported and
+sniffer LQI graphs, reported link-cost history, a routing-change frequency
+chart and a before/after transition table. Select a physical/reporting peer
+to inspect directional quality, and zoom the time axes independently.
+The topology inspector's Device A/B link history buttons open the selected
+pair directly. Device message details also links to history.
+History is based on existing SQLite data and refreshes the latest capture;
+older capture sessions are viewed separately. Measurements are not
+interpolated and routing observations are not proof of routing-table changes.
+See the root README for the API, precise comparison rules and limitations.

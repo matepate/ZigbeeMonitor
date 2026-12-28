@@ -45,3 +45,27 @@
 .topology-filter-note{text-align:left;border:0;padding:5px 0}
 .communication-controls select:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:900px){.topology-layout{grid-template-columns:minmax(0,1fr)}}
+
+/* Per-device historical radio and routing evidence */
+.device-history .history-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:15px 0 10px}
+.history-heading h3{font-size:15px;overflow-wrap:anywhere}
+.history-heading span,.history-card-head span{font-size:11px;color:#91a4b7}
+.history-chart-card{background:#101a22;border:1px solid #293d49;border-radius:8px;min-width:0;overflow:hidden;padding:0 6px}
+.history-card-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;padding:12px 10px 6px;gap:5px}
+.history-quality-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.history-peer-controls{margin-top:16px}
+.history-peer-summary{display:flex;flex-wrap:wrap;gap:8px 20px;margin:6px 0 12px;color:#91a4b7;font-size:12px}
+.history-peer-summary strong{color:#e8eef3}
+.history-latest,.history-change-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:12px 0}
+.history-latest>div,.history-change-summary>div{background:#101a22;border:1px solid #293d49;border-radius:6px;padding:10px;display:grid;gap:5px;min-width:0}
+.history-latest strong,.history-change-summary b{font:500 20px "DM Mono",monospace;color:#e8eef3}
+.history-latest span,.history-latest small,.history-change-summary span,.history-change-summary small{font-size:11px;color:#91a4b7}
+.history-change-summary i{height:3px;width:24px;border-radius:2px;display:block}
+.history-event-select{display:flex;align-items:center;gap:8px;color:#91a4b7;font-size:11px;flex-wrap:wrap}
+.history-event-select select{background:#0e1921;border:1px solid #2b3e4a;border-radius:6px;padding:8px;color:#e8eef3;font:12px "DM Sans",sans-serif}
+.history-events td{max-width:320px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.history-records{margin:12px 0;border:1px solid #293d49;border-radius:8px;padding:10px;background:#101a22}
+.history-records summary{cursor:pointer;font-size:12px;color:#cfe4e9;font-weight:600}
+.history-records .table-wrap{margin-top:10px}
+@media(max-width:900px){.history-quality-grid{grid-template-columns:minmax(0,1fr)}.history-latest,.history-change-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.history-chart-host{width:100%;min-width:0;max-width:100%;overflow:hidden}

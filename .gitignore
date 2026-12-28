@@ -6,6 +6,6 @@ node_modules/
 *.py[cod]
 frontend/dist/
 *.tsbuildinfo
-shepherd*
 nvbackup*
-objects*
+shepherd*
+objects.jsonl

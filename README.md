@@ -1157,3 +1157,104 @@ Synthetic tests cover isolated networks, limits, filtering before limiting,
 unknown/zero LQI, localized names and JSONL rename/delete records. These
 examples do not establish that any particular capture contains full routing
 evidence or that every installation uses the same object storage format.
+
+## Per-device link-quality and routing history
+
+The **Device link & routing history** panel uses the packets and normalized
+routing metadata already stored in SQLite. It is read-only and sends no
+requests to Zigbee devices. No change to the export, capture configuration,
+decryption keys or database schema is needed.
+
+- Select **Latest capture** (refreshes every 15 seconds), or an individual
+  stored capture session. Stopped sessions are anchored at their ending time.
+  Select a network-scoped device, then a time range from 15 minutes to the
+  entire session. Devices from the saved map and logical/MAC endpoints
+  observed in that session are offered; report-only nodes can also be opened
+  directly from the live topology inspector. The inspector's **Device A/B
+  link history** buttons preselect the device and other endpoint.
+- **Radio peer activity** displays incoming plus outgoing addressed MAC
+  frames over time for up to eight busiest peers, with separate totals and
+  a peer selector. The chart excludes report-only links without observed
+  frames; their quality data can still be selected.
+- **LQI over time** and **Reported link cost over time** display measurements
+  by direction for the selected peer, with pan/zoom and latest reported
+  measurement summaries. Solid LQI lines are reported by neighbor devices;
+  dashed LQI lines are mean sniffer readings for addressed MAC transmissions.
+  Reported link cost uses 1–7 (lower is better). These two kinds of LQI
+  must not be interpreted interchangeably.
+- **Routing changes** shows change counts by type, stacked per time bucket,
+  and a timestamped before/after timeline. A separate disclosure lists
+  decoded Route Record observations, including partial prefixes.
+
+### How measurements and change detection work
+
+The query uses one read-only SQLite snapshot of the chosen session,
+EPID/PAN and time window. It excludes explicitly bad-FCS, malformed,
+truncated and conflicting-PAN packets and excludes reserved/broadcast
+addresses from unicast links. The time series uses automatically sized,
+epoch-aligned buckets (roughly at most 300) to bound chart density and keep
+live bucket positions stable. The first and last bucket can be partial.
+Reported quality is derived from the last report **per reporting device in
+each bucket**; if a receiver's incoming cost is unavailable in that bucket,
+the sender's outgoing cost is used. Neighbor LQI is the receiver's reported
+measurement. Sniffer LQI is averaged over observed valid LQI samples in the
+bucket by direction. Missing measurements remain null/gaps; cost 0 means
+unknown, LQI 0 is valid. Nothing is carried forward or interpolated over
+time with no measurement.
+
+An observed routing transition is a change between consecutive observations
+within a single logical source/destination pair in the selected network,
+session and window:
+
+| Evidence | Compared observation |
+| --- | --- |
+| Outgoing next hop | Selected device is both logical source and MAC transmitter; physical destination changes. |
+| Incoming last hop | Selected device is both logical destination and MAC receiver; physical transmitter changes. |
+| Forwarded next hop | Selected device is the MAC transmitter forwarding another logical source's traffic; physical destination changes. |
+| Advertised source route | Selected device is a logical endpoint; decoded full source-route relay sequence changes for that logical pair. |
+
+The first observation of each flow is a baseline, not a change. Different
+destinations are tracked independently. Repeated observations of the same
+hop/path are not changes. Alternation between valid routes can create several
+transitions; these are not necessarily route failures, routing-table updates,
+or end-device parent changes. Source routes are advertised paths, not a
+guarantee that all hops occurred. Route Record prefixes may naturally grow
+as a frame travels and are not counted as route changes. Silence or a missing
+report is not interpreted as a disappearing link. Nothing proves delivery or
+reconstructs the complete mesh from a single passive sniffer.
+
+The latest 400 transition events and 100 Route Record observations are returned;
+change totals and bucket counts cover the full selected window. The peer
+catalog includes every observed/reported peer and the API returns detailed
+series for the busiest peers plus an explicitly selected peer. Captures are
+never combined across sessions, because a short address may be reassigned.
+Historical names come from that session's device-map snapshot or names recorded
+on its packets, never from the currently exported TSV. Earlier captures may
+support only MAC observations and sniffer LQI, without decoded report/path
+metadata. The UI discloses this limitation.
+
+### Device history API
+
+```text
+GET /api/history/sessions
+GET /api/history/devices?session_id=1
+GET /api/device-history?device_key=00124b0000000001:1a62:1111&session_id=1&window_seconds=3600
+GET /api/device-history?device_key=00124b0000000001:1a62:1111&window_seconds=0&peer_address=8738
+```
+
+Device keys use the existing lowercase hexadecimal EPID:PAN:NWK format.
+Omitting session_id selects the latest capture; window_seconds=0 selects its
+entire duration. peer_address is the decimal numeric short address of the
+other endpoint, restricted to unicast addresses (0 is valid).
+max_peers defaults to 12 and is bounded to 30. The response includes the
+session and exact window, bucket timestamps/width, peer counts, sparse series,
+report sources, observed change counts, per-bucket transitions, before/after
+events, Route Records and historical device names. Invalid and broadcast
+device keys are rejected; an explicitly requested nonexistent session returns
+404. Existing API endpoints are unchanged.
+
+Restart the FastAPI service and frontend after copying the updated code.
+The capture supervisor need not be restarted for this feature if it is
+already running a release that records the routing metadata. Preserve the
+SQLite database. The API reads stored history rather than generating a new
+capture or rebuilding previous sessions.

@@ -3,6 +3,7 @@ import ReactECharts from "echarts-for-react";
 import DeviceMessages from "./DeviceMessages";
 import CommunicationGraph from "./CommunicationGraph";
 import RoutingTopology from "./RoutingTopology";
+import DeviceHistory, { HistoryRequest } from "./DeviceHistory";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
@@ -21,6 +22,11 @@ export default function App() {
   const [apiError, setApiError] = useState("");
   const [filter, setFilter] = useState("");
   const [selectedDevice, setSelectedDevice] = useState("");
+  const [historyRequest,setHistoryRequest]=useState<HistoryRequest|null>(null);
+  const openHistory=useCallback((key:string,peer?:number)=>{
+    setHistoryRequest(old=>({device:key,peer,nonce:(old?.nonce||0)+1}));
+    document.getElementById("device-history")?.scrollIntoView({behavior:"smooth",block:"start"});
+  },[]);
   const openDevice = useCallback((key:string)=>{setSelectedDevice(key);document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}, []);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -144,9 +150,10 @@ export default function App() {
         </tbody></table></div>
       </Panel>
     </section>
-    <RoutingTopology api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>
+    <RoutingTopology api={API} sessionId={status.session?.id} onOpenDevice={openDevice} onOpenHistory={openHistory}/>
+    <DeviceHistory api={API} liveSessionId={status.session?.id} request={historyRequest}/>
     <CommunicationGraph api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>
-    <DeviceMessages api={API} devices={deviceChoices} selected={selectedDevice} onSelect={setSelectedDevice} sessionId={status.session?.id}/>
+    <DeviceMessages api={API} devices={deviceChoices} selected={selectedDevice} onSelect={setSelectedDevice} sessionId={status.session?.id} onOpenHistory={openHistory}/>
     <Panel title="Recent packets" note="Newest first · live events appended through WebSocket">
       <div className="table-tools"><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter address, device, PAN, message…"/><span>{filteredPackets.length} shown</span></div>
       <div className="table-wrap packet-table"><table><thead><tr><th>Time</th><th>Frame</th><th>Network</th><th>Source</th><th>Destination</th><th>Protocol / message</th><th>Length</th><th>Flags</th></tr></thead><tbody>

@@ -89,7 +89,7 @@ function layout(nodes:Node[],links:Link[],focus:string) {
   return positions;
 }
 
-function RoutingTopology({api,sessionId,onOpenDevice}:{api:string;sessionId?:number;onOpenDevice:(key:string)=>void}) {
+function RoutingTopology({api,sessionId,onOpenDevice,onOpenHistory}:{api:string;sessionId?:number;onOpenDevice:(key:string)=>void;onOpenHistory:(key:string,peer?:number)=>void}) {
   const [seconds,setSeconds]=useState(900),[network,setNetwork]=useState(""),[focus,setFocus]=useState("");
   const [evidence,setEvidence]=useState("all"),[limit,setLimit]=useState(100),[labels,setLabels]=useState(true);
   const [view,setView]=useState(0),[selected,setSelected]=useState("");
@@ -232,7 +232,7 @@ function RoutingTopology({api,sessionId,onOpenDevice}:{api:string;sessionId?:num
           <div className="topology-meta"><span>Forwarded frames <b>{fmt(selectedLink.forwarded_frames)}</b></span><span>Next-hop vs NWK destination <b>{fmt(selectedLink.next_hop_frames)}</b></span><span>MAC data requests <b>{fmt(selectedLink.mac_data_requests)}</b></span><span>Mean sniffer LQI <b>{selectedLink.mean_sniffer_lqi??"—"} ({fmt(selectedLink.lqi_samples)} samples)</b></span><span>Last observed <b>{clock(selectedLink.last_observed)}</b></span></div>
           <h3>Latest neighbor reports</h3>
           <div className="topology-reports">{selectedLink.reports.length?selectedLink.reports.map(r=><div key={r.reporter} className="topology-report"><strong>{name(r.reporter)}</strong><small>reports {name(r.neighbor)} · {fmt(r.reports)} reports</small><span>Incoming cost <b>{cost(r.incoming_cost)}</b></span><span>Outgoing cost <b>{cost(r.outgoing_cost)}</b></span><small>{clock(r.last_seen)}</small></div>):<div className="footnote">No Link Status report for this pair in the selected window.</div>}{(selectedLink.lqi_reports||[]).map(r=><div key={r.reporter+":lqi"} className="topology-report"><strong>{name(r.reporter)}</strong><small>receives {name(r.neighbor)} · {fmt(r.reports)} neighbor-table reports</small><span>Reported LQI <b>{r.lqi}</b></span><small>{clock(r.last_seen)}</small></div>)}</div>
-          <div className="graph-device-actions"><button className="graph-button" onClick={()=>onOpenDevice(a.device_key)}>Device A details</button><button className="graph-button" onClick={()=>onOpenDevice(b.device_key)}>Device B details</button></div>
+          <div className="graph-device-actions"><button className="graph-button" onClick={()=>onOpenDevice(a.device_key)}>Device A details</button><button className="graph-button" onClick={()=>onOpenDevice(b.device_key)}>Device B details</button></div><div className="graph-device-actions"><button className="graph-button" onClick={()=>onOpenHistory(a.device_key,b.address)}>Device A link history</button><button className="graph-button" onClick={()=>onOpenHistory(b.device_key,a.address)}>Device B link history</button></div>
         </>}</aside>}
       </div>}
       {data.links.length>0?<><div className="graph-list-head"><h3>Radio and neighbor links</h3><span>{fmt(data.links.length)} pairs · select a row for details</span></div><div className="table-wrap graph-connections"><table><thead><tr><th>Endpoint A</th><th>Endpoint B</th><th>Evidence</th><th>A → B</th><th>B → A</th><th>Cost A→B / B→A</th><th>Neighbor LQI A→B / B→A</th><th>Sniffer LQI</th><th>Forwarded</th><th>Last observed</th></tr></thead><tbody>

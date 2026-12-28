@@ -23,8 +23,8 @@ const securityLabels: Record<string, string> = {
   not_recorded: "Not recorded (older capture)",
 };
 
-function DeviceMessages({ api, devices, selected, onSelect, sessionId }: {
-  api: string; devices: Device[]; selected: string; onSelect: (key: string) => void; sessionId?: number;
+function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHistory }: {
+  api: string; devices: Device[]; selected: string; onSelect: (key: string) => void; sessionId?: number; onOpenHistory: (key:string)=>void;
 }) {
   const [windowSeconds, setWindowSeconds] = useState(300);
   const [direction, setDirection] = useState<Direction>("both");
@@ -90,6 +90,7 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId }: {
         <option value={60}>Last 60 seconds</option><option value={300}>Last 5 minutes</option><option value={900}>Last 15 minutes</option><option value={3600}>Last hour</option><option value={0}>Entire session</option>
       </select></label>
       <label>Direction<select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value as Direction)}><option value="both">Both directions</option><option value="outgoing">Outgoing</option><option value="incoming">Incoming</option></select></label>
+      {effective&&<button className="graph-button" onClick={()=>onOpenHistory(effective)}>Link &amp; routing history</button>}
     </div>
     {error && <div className="alert" role="status">{error}{detail ? " · Showing last successful update." : ""}</div>}
     {!effective ? <div className="empty">Capture traffic from a device with a network-scoped identity to see its messages.</div> : !detail ? <div className="empty">{error ? "No message statistics available." : "Loading message statistics…"}</div> : <>

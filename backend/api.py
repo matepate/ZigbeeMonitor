@@ -23,10 +23,12 @@ if __package__:
     from .message_types import MESSAGE_COLUMNS
     from .communication import communication_graph
     from .topology import topology_graph
+    from .device_history import device_history, history_devices, parse_device_key
 else:
     from message_types import MESSAGE_COLUMNS
     from communication import communication_graph
     from topology import topology_graph
+    from device_history import device_history, history_devices, parse_device_key
 
 
 def open_db(path: Path) -> sqlite3.Connection:
@@ -266,6 +268,45 @@ class DashboardRepository:
             return {"session_id": session["id"] if session else None, "window_seconds": window_seconds,
                     "window_start": start, "window_end": end, **result}
 
+    def history_sessions(self, limit: int = 100) -> list[dict]:
+        return self._query("SELECT id,started_at,ended_at,channel FROM capture_sessions ORDER BY id DESC LIMIT ?",(limit,))
+
+    @staticmethod
+    def _history_session(db, session_id):
+        if session_id is None:
+            row=db.execute("SELECT id,started_at,ended_at,channel FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+        else:
+            row=db.execute("SELECT id,started_at,ended_at,channel FROM capture_sessions WHERE id=?",(session_id,)).fetchone()
+        if row is None:
+            if session_id is not None:
+                raise HTTPException(404,"Capture session not found")
+            return None
+        return {**dict(row),"now":time.time()}
+
+    def history_devices(self, session_id: int | None = None) -> list[dict]:
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            session=self._history_session(db,session_id)
+            return history_devices(db,session) if session else []
+
+    def device_history(self, device_key: str, window_seconds: int = 3600,
+                       session_id: int | None = None, peer_address: int | None = None,
+                       max_peers: int = 12) -> dict:
+        try:
+            parse_device_key(device_key)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc)) from exc
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            session=self._history_session(db,session_id)
+            end=float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
+            begin=float(session["started_at"]) if session else end
+            start=min(end,max(begin,end-window_seconds) if window_seconds else begin)
+            result=device_history(db,session["id"] if session else -1,start,end,device_key,
+                                  peer_address=peer_address,max_peers=max_peers)
+            return {"session_id":session["id"] if session else None,"window_seconds":window_seconds,
+                    "session":{k:v for k,v in session.items() if k!="now"} if session else None,**result}
+
     def airtime(self, window_seconds: int = 60, session_id: int | None = None) -> dict:
         """Estimate channel occupancy from captured 2.4 GHz IEEE 802.15.4 frames.
 
@@ -416,6 +457,22 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
             raise HTTPException(422, "Invalid device_types: use coordinator, router, end_device, unknown")
         return repo.topology(window_seconds,network_id,focus,evidence,max_links,
                              types,device_match,quality_mode,quality_band,per_network)
+
+    @app.get("/api/history/sessions")
+    def history_sessions(limit: int = Query(100,ge=1,le=500)):
+        return repo.history_sessions(limit)
+
+    @app.get("/api/history/devices")
+    def history_device_options(session_id: int | None = Query(None,ge=1)):
+        return repo.history_devices(session_id)
+
+    @app.get("/api/device-history")
+    def device_history_endpoint(device_key: str = Query(...,min_length=1,max_length=128),
+                                window_seconds: int = Query(3600,ge=0,le=86400),
+                                session_id: int | None = Query(None,ge=1),
+                                peer_address: int | None = Query(None,ge=0,le=65527),
+                                max_peers: int = Query(12,ge=1,le=30)):
+        return repo.device_history(device_key,window_seconds,session_id,peer_address,max_peers)
 
     @app.get("/api/airtime")
     def airtime(window_seconds: int = Query(60, ge=10, le=3600)):
