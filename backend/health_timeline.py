@@ -20,7 +20,7 @@ FIELDS = ("observed_unicast_tx", "mac_header_frames", "retry_eligible", "suspect
 
 
 class HealthTimeline:
-    def __init__(self, start, end, quality_mode, min_retry_frames, device_keys, bin_seconds):
+    def __init__(self, start, end, quality_mode, min_retry_frames, device_keys, bin_seconds, all_devices=False):
         self.start, self.end = start, end
         self.step = max(bucket_interval(start, end), bin_seconds)
         self.requested = bin_seconds
@@ -33,6 +33,7 @@ class HealthTimeline:
         self.min_retry_frames = min_retry_frames
         self.device_keys = tuple(dict.fromkeys(device_keys))
         self.selected = set(self.device_keys)
+        self.all_devices = all_devices
         self.data = defaultdict(lambda: defaultdict(lambda: dict.fromkeys(FIELDS, 0)))
         self.report_bucket = None
         self.reports = {}
@@ -43,7 +44,7 @@ class HealthTimeline:
     def scopes(self, net, *devices):
         yield net
         for key in dict.fromkeys(devices):
-            if key in self.selected:
+            if self.all_devices or key in self.selected:
                 yield key
 
     def transmission(self, net, device, ts, header, eligible, repeat):
@@ -122,7 +123,7 @@ class HealthTimeline:
             return {"id":key,"name":name,"network_id":net,"scope":scope,"points":points}
 
         result = [series(n["id"],n["name"],n["id"],"network") for n in sorted(networks.values(),key=lambda n:n["id"])]
-        result += [series(k,devices[k]["name"],devices[k]["network_id"],"device") for k in self.device_keys if k in devices]
+        result += [series(k,devices[k]["name"],devices[k]["network_id"],"device") for k in (sorted(devices) if self.all_devices else self.device_keys) if k in devices]
         return {"bucket_seconds":self.step,"requested_bucket_seconds":self.requested,
                 "buckets":self.buckets,"window_start":self.start,"window_end":self.end,
                 "series":result,"missing_device_keys":[k for k in self.device_keys if k not in devices]}

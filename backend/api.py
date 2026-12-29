@@ -10,7 +10,10 @@ import argparse
 import asyncio
 import json
 import math
-from contextlib import closing
+import os
+import logging
+from urllib.parse import urlsplit
+from contextlib import closing, asynccontextmanager
 import sqlite3
 import time
 from pathlib import Path
@@ -18,6 +21,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 if __package__:
     from .message_types import MESSAGE_COLUMNS
@@ -26,6 +30,8 @@ if __package__:
     from .device_history import device_history, history_devices, parse_device_key
     from .network_health import network_health
     from .airtime_history import frame_airtime_ms
+    from .alerts import AlertStore, AlertMonitor
+    from .mqtt_alerts import MQTTPublisher
     from .retry_metadata import RETRY_COLUMNS
 else:
     from message_types import MESSAGE_COLUMNS
@@ -34,6 +40,8 @@ else:
     from device_history import device_history, history_devices, parse_device_key
     from network_health import network_health
     from airtime_history import frame_airtime_ms
+    from alerts import AlertStore, AlertMonitor
+    from mqtt_alerts import MQTTPublisher
     from retry_metadata import RETRY_COLUMNS
 
 
@@ -68,11 +76,15 @@ class DashboardRepository:
         return ", ".join(name if name in columns else f"NULL AS {name}" for name in names)
 
     def latest_session(self) -> dict | None:
-        rows = self._query(
-            """SELECT id,started_at,ended_at,channel,pcap_path,device_map_path
-               FROM capture_sessions ORDER BY id DESC LIMIT 1"""
-        )
-        return rows[0] if rows else None
+        if not self.db_path.exists():
+            return None
+        with closing(open_db(self.db_path)) as db:
+            cols = {row[1] for row in db.execute("PRAGMA table_info(capture_sessions)")}
+            heartbeat = "heartbeat_at" if "heartbeat_at" in cols else "NULL AS heartbeat_at"
+            return rowdict(db.execute(
+                f"""SELECT id,started_at,ended_at,channel,pcap_path,device_map_path,{heartbeat}
+                    FROM capture_sessions ORDER BY id DESC LIMIT 1"""
+            ).fetchone())
 
     def status(self) -> dict:
         session = self.latest_session()
@@ -92,7 +104,8 @@ class DashboardRepository:
         )
         stats = rows[0]
         return {
-            "capture": "running" if session["ended_at"] is None else "stopped",
+            "capture": ("stopped" if session["ended_at"] is not None else
+                        "stale" if session["heartbeat_at"] is not None and time.time()-session["heartbeat_at"] > 30 else "running"),
             "session": session,
             **stats,
             "server_time": time.time(),
@@ -422,22 +435,73 @@ class DashboardRepository:
         return {k: (v or 0) for k, v in rows[0].items()}
 
 
-def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interval: float = 0.5) -> FastAPI:
+def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interval: float = 0.5,
+               alerts_config: str | Path | None = None, alerts_database: str | Path | None = None,
+               enable_alert_monitor: bool = True, mqtt_config: str | Path | None = None,
+               same_origin: bool | None = None) -> FastAPI:
+    if same_origin is None:
+        same_origin = os.getenv("ZIGBEE_SAME_ORIGIN", "0") == "1"
     repo = DashboardRepository(Path(db_path))
-    app = FastAPI(title="Zigbee Monitor API", version="1.0.0")
+    config_path = Path(alerts_config) if alerts_config is not None else Path(__file__).resolve().parent.parent/"config"/"alerts.json"
+    alert_path = Path(alerts_database) if alerts_database is not None else repo.db_path.with_name(repo.db_path.stem+"_alerts.sqlite3")
+    if alert_path.resolve()==repo.db_path.resolve() or (alert_path.exists() and repo.db_path.exists() and alert_path.samefile(repo.db_path)):
+        raise ValueError("Alert database must be separate from capture database")
+    store = AlertStore(alert_path)
+    monitor = AlertMonitor(repo.db_path,store,config_path)
+    mqtt_path=Path(mqtt_config) if mqtt_config is not None else Path(__file__).resolve().parent.parent/"config"/"mqtt.json"
+    publisher=MQTTPublisher(store,mqtt_path,required=mqtt_config is not None)
+    @asynccontextmanager
+    async def lifespan(app):
+        stop=asyncio.Event()
+        tasks=[]
+        if enable_alert_monitor:
+            tasks.append(asyncio.create_task(monitor.run(stop)))
+        if publisher.enabled:
+            tasks.append(asyncio.create_task(publisher.run(stop)))
+        try:
+            yield
+        finally:
+            stop.set()
+            if tasks:
+                await asyncio.gather(*tasks)
+    app = FastAPI(title="Zigbee Monitor API", version="1.0.0", lifespan=lifespan)
+    app.state.alert_store = store
+    app.state.alert_monitor = monitor
+    app.state.mqtt_publisher = publisher
     app.state.repository = repo
     app.state.poll_interval = max(0.2, poll_interval)
-    app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_credentials=False,
-        allow_methods=["GET"], allow_headers=["*"],
-    )
+    if not same_origin:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+            allow_methods=["GET"], allow_headers=["*"],
+        )
+
+    @app.exception_handler(sqlite3.Error)
+    @app.exception_handler(OSError)
+    async def unavailable(_request, exc):
+        logging.getLogger("uvicorn.error").warning("Dashboard data unavailable: %s", exc)
+        return JSONResponse(status_code=503, content={"detail": "Dashboard data is temporarily unavailable"})
+
+    @app.get("/healthz", include_in_schema=False)
+    def liveness():
+        return {"ok": True}
+
+    @app.get("/readyz", include_in_schema=False)
+    def readiness():
+        # A stopped capture is still readable. This is data readiness, not
+        # proof of live RF traffic or successful alert delivery.
+        try:
+            with closing(open_db(repo.db_path)) as db:
+                db.execute("SELECT id FROM capture_sessions LIMIT 1").fetchone()
+                db.execute("SELECT id FROM packets LIMIT 1").fetchone()
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, "Capture database is not ready")
+        return {"ok": True}
 
     @app.get("/api/health")
     def health():
-        try:
-            return {"ok": True, "database": str(repo.db_path), "status": repo.status()}
-        except (OSError, sqlite3.Error) as exc:
-            raise HTTPException(status_code=503, detail=str(exc))
+        readiness()
+        return {"ok": True, "database": str(repo.db_path), "status": repo.status()}
 
     @app.get("/api/status")
     def status():
@@ -455,7 +519,7 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     @app.get("/api/packets")
     def packets(limit: int = Query(100, ge=1, le=1000), after_id: int | None = None):
         session = repo.latest_session()
-        return repo.packets(limit, session["id"] if session else None, after_id)
+        return repo.packets(limit, session["id"], after_id) if session else []
 
     @app.get("/api/device-messages")
     def device_messages(device_key: str = Query(..., min_length=1, max_length=128),
@@ -524,6 +588,16 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     def airtime(window_seconds: int = Query(60, ge=10, le=3600)):
         return repo.airtime(window_seconds)
 
+    @app.get("/api/alerts")
+    def alerts(limit: int = Query(100,ge=1,le=500)):
+        result=store.view(limit)
+        result["monitor"]["config_path"]=str(config_path)
+        result["monitor"]["database_path"]=str(alert_path)
+        result["mqtt"]=publisher.status()
+        if not enable_alert_monitor:
+            result["monitor"]["status"]="disabled"
+        return result
+
     @app.get("/api/errors")
     def errors():
         return repo.errors()
@@ -534,6 +608,17 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
 
     @app.websocket("/ws/live")
     async def live(websocket: WebSocket):
+        if same_origin:
+            origin = websocket.headers.get("origin")
+            if origin is not None:
+                try:
+                    parsed = urlsplit(origin)
+                    allowed = parsed.scheme in ("http", "https") and parsed.netloc.lower() == websocket.headers.get("host", "").lower() and not (parsed.path or parsed.query or parsed.fragment or parsed.username)
+                except ValueError:
+                    allowed = False
+                if not allowed:
+                    await websocket.close(code=1008)
+                    return
         await websocket.accept()
         last_id = 0
         last_snapshot = 0.0
@@ -562,7 +647,8 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
             return
         except (sqlite3.Error, OSError) as exc:
             try:
-                await websocket.send_json({"type": "error", "message": str(exc)})
+                logging.getLogger("uvicorn.error").warning("Live data unavailable: %s", exc)
+                await websocket.send_json({"type": "error", "message": "Live data temporarily unavailable"})
                 await websocket.close(code=1011)
             except Exception:
                 pass
@@ -576,9 +662,13 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--poll-interval", type=float, default=0.5)
+    parser.add_argument("--alerts-config", type=Path, help="Alert rule JSON file (default: config/alerts.json)")
+    parser.add_argument("--alerts-database", type=Path, help="Separate alert SQLite database (default: next to capture DB)")
+    parser.add_argument("--no-access-log", action="store_true", help="Disable Uvicorn request logging (reverse proxy logs requests without query strings)")
+    parser.add_argument("--mqtt-config", type=Path, help="MQTT publisher JSON (default: config/mqtt.json, optional)")
     args = parser.parse_args()
     import uvicorn
-    uvicorn.run(create_app(args.database, args.poll_interval), host=args.host, port=args.port)
+    uvicorn.run(create_app(args.database, args.poll_interval, args.alerts_config, args.alerts_database, mqtt_config=args.mqtt_config), host=args.host, port=args.port, workers=1, timeout_graceful_shutdown=15, access_log=not args.no_access_log)
 
 
 app = create_app()

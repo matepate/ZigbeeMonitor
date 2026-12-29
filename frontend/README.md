@@ -1,3 +1,5 @@
+> Production: run Docker Compose from the project root; see the production section of the root README. The compiled dashboard uses same-origin REST and WebSocket URLs. Vite development remains unchanged.
+
 # Zigbee Monitor browser UI
 
 React + TypeScript + Vite + Apache ECharts frontend for the existing FastAPI dashboard API.
@@ -184,3 +186,26 @@ excluded from correlation, while the graphs retain available observations.
 Correlation is descriptive, not a causal diagnosis. No new dependencies
 are required; run the isolated statistics tests with
 `node --test tests/healthCorrelation.test.cjs` after installing the frontend.
+
+## Automatic network alerts
+
+The leading alert panel polls /api/alerts independently of history filters.
+It displays persisted active incidents, pending breaches and closed/recovered
+history, with filtering by scope and metric. Expand Alert configuration to
+inspect current rule thresholds and the server-side JSON file path. Edit the
+file on the API host; the browser API deliberately stays read-only.
+Browser notifications are opt-in and work for new incident IDs while a
+permitted dashboard tab is open. The API logs alerts and stores them even
+without a connected browser. Inactive/missing evidence is not a recovery.
+
+## MQTT alert delivery
+
+The Automatic network alerts panel also reports the MQTT publisher's
+connection state, topic prefix, queued events, other-destination pending
+events, delivery errors and timestamp of the most recently delivered
+event. Enable MQTT on the backend using config/mqtt.example.json as a
+template for the ignored config/mqtt.json; configure credentials via the
+API process environment. MQTT is optional, requires Paho MQTT, and settings
+take effect on API restart. No browser connection is required to send
+alerts. See the main README for topics, delivery semantics and ioBroker
+integration details.

@@ -1,0 +1,70 @@
+# Default: host-owned USB capture, containerized dashboard and alert publisher.
+# Bind to loopback; use an authenticated TLS reverse proxy for remote access.
+name: zigbee-monitor
+
+x-hardening: &hardening
+  init: true
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  api:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    user: "${ZIGBEE_UID:-1000}:${ZIGBEE_GID:-1000}"
+    environment:
+      - ZIGBEE_SAME_ORIGIN=1
+      - ZIGBEE_MQTT_PASSWORD
+      - HOME=/tmp
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "8000"
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    user: "101:101"
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${ZIGBEE_BIND_ADDRESS:-127.0.0.1}:${ZIGBEE_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

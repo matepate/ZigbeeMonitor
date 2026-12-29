@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "host": "127.0.0.1",
+  "port": 1883,
+  "client_id": "zigbee-monitor",
+  "topic_prefix": "zigbee-monitor",
+  "username": null,
+  "password_env": null,
+  "password_file": null,
+  "tls": false,
+  "ca_file": null
+}

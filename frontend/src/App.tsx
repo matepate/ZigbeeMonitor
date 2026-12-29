@@ -5,11 +5,20 @@ import CommunicationGraph from "./CommunicationGraph";
 import RoutingTopology from "./RoutingTopology";
 import DeviceHistory, { HistoryRequest } from "./DeviceHistory";
 import NetworkHealth from "./NetworkHealth";
+import NetworkAlerts from "./NetworkAlerts";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
-const API = ((import.meta as any).env.VITE_API_BASE || "http://127.0.0.1:8000").replace(/\/$/, "");
-const WS = API.replace(/^http/, "ws") + "/ws/live";
+const env = (import.meta as any).env;
+const API = (env.VITE_API_BASE ?? (env.PROD ? "" : "http://127.0.0.1:8000")).replace(/\/$/, "");
+const wsUrl = new URL(API + "/ws/live", window.location.origin);
+wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+const WS = wsUrl.toString();
+async function fetchJSON(path: string) {
+  const response = await fetch(API + path);
+  if (!response.ok) throw new Error(`${path.split("?")[0]}: HTTP ${response.status}`);
+  return response.json();
+}
 const fmt = (v: unknown) => v === null || v === undefined || v === "" ? "—" : String(v);
 const time = (v: unknown) => { if (v === null || v === undefined) return "—"; const n = Number(v); const d = new Date(Number.isFinite(n) ? n * 1000 : String(v)); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString(); };
 
@@ -34,11 +43,11 @@ export default function App() {
   const refresh = useCallback(async () => {
     try {
       const [s, n, d, p, a] = await Promise.all([
-        fetch(`${API}/api/status`).then(r => { if (!r.ok) throw new Error(`status ${r.status}`); return r.json(); }),
-        fetch(`${API}/api/networks`).then(r => r.json()),
-        fetch(`${API}/api/devices?limit=1000`).then(r => r.json()),
-        fetch(`${API}/api/packets?limit=100`).then(r => r.json()),
-        fetch(`${API}/api/airtime?window_seconds=60`).then(r => r.json())
+        fetchJSON("/api/status"),
+        fetchJSON("/api/networks"),
+        fetchJSON("/api/devices?limit=1000"),
+        fetchJSON("/api/packets?limit=100"),
+        fetchJSON("/api/airtime?window_seconds=60")
       ]);
       setStatus(s); setNetworks(n); setDevices(d); setPackets(p.slice().reverse()); setAirtime(a); setApiError("");
     } catch (e) { setApiError(e instanceof Error ? e.message : "API unavailable"); }
@@ -111,6 +120,7 @@ export default function App() {
       <Metric label="Devices resolved" value={devices.length} sub="Cross-layer device identities"/>
       <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
     </section>
+    <NetworkAlerts api={API} onOpenHistory={openHistory}/>
     <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>
     <section className="grid-two">
       <Panel title="Packet activity" note="Recent packets received by the dashboard">

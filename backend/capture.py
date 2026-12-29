@@ -2,8 +2,9 @@
 """
 Single-source Zigbee capture supervisor.
 
-Runs whsniff through sudo, pipes its PCAP stream into TShark, and saves the
-same raw stream to a session PCAP file. Python and TShark run unprivileged.
+Runs whsniff through sudo by default (or directly with --no-sudo), pipes
+its PCAP stream into TShark, and saves the same raw stream to a session PCAP
+file. Python and TShark run unprivileged.
 
 Normalized TShark events can be written as JSON Lines to stdout and/or
 --events-file. Full EK is an explicitly sensitive diagnostic option. No third-party Python packages are required.
@@ -12,6 +13,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+from contextlib import contextmanager, ExitStack
+import fcntl
+import queue
 import json
 import os
 import shutil
@@ -20,12 +24,15 @@ import subprocess
 import sys
 import threading
 import time
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from analyzer import DeviceResolver, StatsStore, normalize_packet
-from zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
+if __package__:
+    from .analyzer import DeviceResolver, StatsStore, normalize_packet
+    from .zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
+else:
+    from analyzer import DeviceResolver, StatsStore, normalize_packet
+    from zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
 
 STOP = threading.Event()
 
@@ -36,6 +43,8 @@ def log(message: str) -> None:
 
 
 def stop_handler(signum, _frame) -> None:
+    if STOP.is_set():
+        return
     log(f"Received signal {signum}; stopping capture...")
     STOP.set()
     raise KeyboardInterrupt
@@ -104,21 +113,49 @@ def authenticate_sudo() -> None:
         raise RuntimeError("sudo authentication failed; whsniff was not started.")
 
 
+@contextmanager
+def capture_lock(database: Path):
+    """Only one upgraded supervisor may own a capture database at a time."""
+    path = database.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Never unlink the inode: another supervisor may be waiting on it.
+    with path.with_name(path.name + ".capture.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"Another capture supervisor owns {path}") from exc
+        yield
+
+
+def stop_process(process: subprocess.Popen, timeout: float = 3) -> None:
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def run(args: argparse.Namespace) -> int:
+    STOP.clear()
+    if not 11 <= args.channel <= 26:
+        raise RuntimeError("Zigbee channel must be between 11 and 26.")
+    if args.stats_interval <= 0:
+        raise RuntimeError("Statistics interval must be positive.")
+    with capture_lock(args.database):
+        return run_locked(args)
+
+
+def run_locked(args: argparse.Namespace) -> int:
     tshark = check_program(args.tshark, "TShark")
     whsniff = check_program(args.whsniff, "whsniff")
+    if not args.no_sudo and not args.sudo_noninteractive:
+        authenticate_sudo()
 
-    if not (1 <= args.channel <= 26):
-        raise RuntimeError("Zigbee channel must be between 11 and 26.")
-
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     pcap_path = args.pcap_file or (args.output_dir / f"zigbee_{timestamp}_ch{args.channel}.pcap")
     pcap_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if args.events_file:
-        args.events_file.parent.mkdir(parents=True, exist_ok=True)
-
     device_map = args.device_map if args.device_map.is_file() else None
     if not device_map:
         log(f"WARNING: Device map not found at {args.device_map}; device names will not be resolved.")
@@ -130,209 +167,172 @@ def run(args: argparse.Namespace) -> int:
             log(f"Device types: {matched} uniquely scoped address entries loaded from {type_map}.")
         else:
             log("Device types: no companion map found; using passive routing and descriptor evidence.")
-    key_records = []
-    key_config = None
-    tshark_env = os.environ.copy()
-    if args.keys_file.is_file():
-        key_records = load_network_keys(args.keys_file)
-        key_config = create_tshark_key_config(key_records)
-        if key_config is not None:
-            tshark_env["WIRESHARK_CONFIG_DIR"] = key_config.name
-            log(f"Zigbee decryption: loaded {len(key_records)} unique key(s) for configured network(s); key values hidden.")
-        else:
-            log(f"Zigbee decryption: no keys configured in {args.keys_file}.")
-    else:
-        log(f"Zigbee decryption disabled: key file not found at {args.keys_file}.")
-    redact_key_values = key_redactor(key_records)
-    store = StatsStore(args.database, args.channel, pcap_path, device_map, resolver)
-    log(f"SQLite statistics database: {args.database}")
-    authenticate_sudo()
-
-    whsniff_cmd = ["sudo", "-n", whsniff, "-c", str(args.channel)]
-    tshark_cmd = [
-        tshark, "-n", "-l", "-r", "-", "-T", "ek",
-    ]
-
-    log("Starting capture pipeline:")
-    log("  " + " ".join(whsniff_cmd))
-    log("  " + " ".join(tshark_cmd))
-    log(f"Saving raw capture to: {pcap_path}")
-    if args.events_file:
-        log(f"Saving decoded events to: {args.events_file}")
-
-    sniffer = subprocess.Popen(
-        whsniff_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-    )
-    assert sniffer.stdout is not None
-
-    dissector = subprocess.Popen(
-        tshark_cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-        env=tshark_env,
-    )
-    assert dissector.stdin is not None
-    assert dissector.stdout is not None
-    assert dissector.stderr is not None
 
     relay_error: list[str] = []
     packet_count = 0
-    last_report = time.monotonic()
+    interrupted = False
+    last_report = last_flush = time.monotonic()
+    key_records = []
+    tshark_env = os.environ.copy()
+    # Do not let a startup error leak a process, a key file or an open session.
+    with ExitStack() as stack:
+        if args.keys_file.is_file():
+            key_records = load_network_keys(args.keys_file)
+            key_config = create_tshark_key_config(key_records)
+            if key_config is not None:
+                stack.callback(key_config.cleanup)
+                tshark_env["WIRESHARK_CONFIG_DIR"] = key_config.name
+            log(f"Zigbee decryption: loaded {len(key_records)} unique key(s); key values hidden.")
+        else:
+            log(f"Zigbee decryption disabled: key file not found at {args.keys_file}.")
+        redact_key_values = key_redactor(key_records)
 
-    def relay_capture() -> None:
-        """Fan out the raw PCAP stream to disk and TShark."""
-        try:
-            with pcap_path.open("wb") as pcap:
+        # Refuse to overwrite any existing capture. Both captures and event
+        # logs can contain private network information.
+        pcap = stack.enter_context(pcap_path.open("xb"))
+        event_handle = None
+        if args.events_file:
+            args.events_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(args.events_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            event_handle = stack.enter_context(os.fdopen(fd, "a", encoding="utf-8"))
+            os.fchmod(event_handle.fileno(), 0o600)
+        if args.include_sensitive_ek:
+            log("WARNING: Full TShark EK output may contain keys or decrypted payloads.")
+
+        whsniff_cmd = ([] if args.no_sudo else ["sudo", "-n"]) + [whsniff, "-c", str(args.channel)]
+        tshark_cmd = [tshark, "-n", "-l", "-r", "-", "-T", "ek"]
+        log("Starting capture pipeline:")
+        log("  " + " ".join(whsniff_cmd))
+        log("  " + " ".join(tshark_cmd))
+        log(f"Saving raw capture to: {pcap_path}")
+        sniffer = subprocess.Popen(whsniff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        stack.callback(stop_process, sniffer)
+        dissector = subprocess.Popen(tshark_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, env=tshark_env)
+        stack.callback(stop_process, dissector)
+        store = StatsStore(args.database, args.channel, pcap_path, device_map, resolver,
+                           recover_abandoned=True)
+        stack.callback(store.close)
+        log(f"SQLite statistics database: {args.database}")
+
+        def relay_capture():
+            try:
                 while not STOP.is_set():
                     chunk = sniffer.stdout.read(65536)
                     if not chunk:
                         break
                     pcap.write(chunk)
                     pcap.flush()
-                    try:
-                        dissector.stdin.write(chunk)
-                        dissector.stdin.flush()
-                    except (BrokenPipeError, OSError) as exc:
-                        relay_error.append(f"Could not feed TShark: {exc}")
-                        break
-        except Exception as exc:
-            relay_error.append(f"Capture relay failed: {exc}")
-        finally:
-            try:
-                dissector.stdin.close()
-            except Exception:
-                pass
-
-    def drain_stderr(stream, prefix: str) -> None:
-        for line in iter(stream.readline, b""):
-            line = line.decode("utf-8", errors="replace").rstrip()
-            if line:
-                log(f"{prefix}: {redact_key_values(line) if prefix == 'tshark' else line}")
-
-    relay_thread = threading.Thread(target=relay_capture, name="capture-relay", daemon=True)
-    sniffer_err_thread = threading.Thread(
-        target=drain_stderr, args=(sniffer.stderr, "whsniff"), daemon=True
-    )
-    tshark_err_thread = threading.Thread(
-        target=drain_stderr, args=(dissector.stderr, "tshark"), daemon=True
-    )
-    relay_thread.start()
-    sniffer_err_thread.start()
-    tshark_err_thread.start()
-
-    event_handle = None
-    if args.events_file:
-        # Decrypted traffic can contain transported keys and sensitive payloads.
-        fd = os.open(args.events_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.fchmod(fd, 0o600)
-        event_handle = os.fdopen(fd, "a", encoding="utf-8")
-    if args.include_sensitive_ek:
-        log("WARNING: Full TShark EK output may contain keys or decrypted payloads. Treat the event file as secret.")
-
-    try:
-        for raw_line in dissector.stdout:
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-
-            # EK emits an index record followed by a packet record.
-            normalized = normalize_packet(item, args.channel)
-            if normalized is None:
-                continue
-
-            resolved = resolver.resolve_packet(normalized)
-            store.add(normalized, resolved)
-            packet_count += 1
-            event = {
-                "type": "packet",
-                **normalized,
-                "resolution": resolved,
-            }
-            encoded = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
-
-            if event_handle:
-                disk_event = json.dumps({**event, "tshark": item}, separators=(",", ":"), ensure_ascii=False) if args.include_sensitive_ek else encoded
-                event_handle.write(disk_event + "\n")
-                event_handle.flush()
-
-            if args.print_events:
-                print(encoded, flush=True)
-
-            now = time.monotonic()
-            if now - last_report >= args.stats_interval:
-                store.flush()
-                snap = store.snapshot()
-                status = snap["endpoint_status"]
-                coverage = snap["coverage"]
-                log(
-                    f"Decoded packets: {packet_count} | endpoint resolutions: "
-                    f"known={status.get('known', 0)} "
-                    f"unknown={status.get('unknown_device', 0)} "
-                    f"foreign={status.get('foreign', 0)} "
-                    f"ambiguous-network={status.get('ambiguous_network', 0)} "
-                    f"unresolved={status.get('unresolved', 0)} | "
-                    f"PAN={coverage['with_pan_id']} "
-                    f"NWK(src/dst)={coverage['with_source_nwk']}/{coverage['with_destination_nwk']} "
-                    f"frame-no/len={coverage['with_frame_number']}/{coverage['with_frame_length']}"
-                )
-                last_report = now
-
-    except KeyboardInterrupt:
-        STOP.set()
-    finally:
-        STOP.set()
-        if event_handle:
-            event_handle.close()
-        store.close()
-
-        # Terminate the sniffer first so the pipe reaches EOF.
-        if sniffer.poll() is None:
-            sniffer.terminate()
-        try:
-            sniffer.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            sniffer.kill()
-            sniffer.wait()
-
-        relay_thread.join(timeout=5)
-
-        if dissector.poll() is None:
-            try:
-                dissector.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                dissector.terminate()
+                    dissector.stdin.write(chunk)
+                    dissector.stdin.flush()
+            except Exception as exc:
+                if not STOP.is_set():
+                    relay_error.append(f"Capture relay failed: {exc}")
+            finally:
                 try:
-                    dissector.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    dissector.kill()
-                    dissector.wait()
+                    dissector.stdin.close()
+                except OSError:
+                    pass
 
-        sniffer_err_thread.join(timeout=1)
-        tshark_err_thread.join(timeout=1)
-        if key_config is not None:
-            key_config.cleanup()
+        def drain_stderr(stream, prefix):
+            for line in iter(stream.readline, b""):
+                line = line.decode("utf-8", errors="replace").rstrip()
+                if line:
+                    log(f"{prefix}: {redact_key_values(line) if prefix == 'tshark' else line}")
 
-    log(f"Capture stopped. Decoded packets: {packet_count}")
-    log(f"PCAP file: {pcap_path}")
-    if relay_error:
+        # Read in a bounded queue so a quiet radio cannot prevent timed
+        # transaction flushes; all SQLite writes stay in the main thread.
+        decoded = queue.Queue(maxsize=1024)
+        def enqueue(item):
+            while not STOP.is_set():
+                try:
+                    decoded.put(item, timeout=.2)
+                    return
+                except queue.Full:
+                    continue
+
+        def read_decoded():
+            try:
+                for raw_line in dissector.stdout:
+                    if STOP.is_set():
+                        break
+                    enqueue(raw_line)
+            except OSError as exc:
+                if not STOP.is_set():
+                    relay_error.append(f"TShark read failed: {exc}")
+            finally:
+                enqueue(None)
+
+        threads = [
+            threading.Thread(target=relay_capture, name="capture-relay", daemon=True),
+            threading.Thread(target=drain_stderr, args=(sniffer.stderr, "whsniff"), daemon=True),
+            threading.Thread(target=drain_stderr, args=(dissector.stderr, "tshark"), daemon=True),
+            threading.Thread(target=read_decoded, name="decoded-reader", daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            while not STOP.is_set():
+                try:
+                    raw_line = decoded.get(timeout=.5)
+                except queue.Empty:
+                    raw_line = b""
+                if raw_line is None:
+                    break
+                if raw_line:
+                    try:
+                        item = json.loads(raw_line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        item = {}
+                    normalized = normalize_packet(item, args.channel) if isinstance(item, dict) else None
+                    if normalized is not None:
+                        resolved = resolver.resolve_packet(normalized)
+                        store.add(normalized, resolved)
+                        packet_count += 1
+                        if event_handle or args.print_events:
+                            event = {"type": "packet", **normalized, "resolution": resolved}
+                            encoded = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+                            if event_handle:
+                                disk_event = json.dumps({**event, "tshark": item}, separators=(",", ":"), ensure_ascii=False) if args.include_sensitive_ek else encoded
+                                event_handle.write(disk_event + "\n")
+                                event_handle.flush()
+                            if args.print_events:
+                                print(encoded, flush=True)
+                now = time.monotonic()
+                if now - last_flush >= min(2, args.stats_interval):
+                    store.flush()
+                    last_flush = now
+                if now - last_report >= args.stats_interval:
+                    snap = store.snapshot()
+                    status, coverage = snap["endpoint_status"], snap["coverage"]
+                    log(f"Decoded packets: {packet_count} | endpoint resolutions: "
+                        f"known={status.get('known', 0)} unknown={status.get('unknown_device', 0)} "
+                        f"foreign={status.get('foreign', 0)} ambiguous-network={status.get('ambiguous_network', 0)} "
+                        f"unresolved={status.get('unresolved', 0)} | PAN={coverage['with_pan_id']} "
+                        f"NWK(src/dst)={coverage['with_source_nwk']}/{coverage['with_destination_nwk']} "
+                        f"frame-no/len={coverage['with_frame_number']}/{coverage['with_frame_length']}")
+                    last_report = now
+        except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            STOP.set()
+            stop_process(sniffer)
+            threads[0].join(timeout=3)
+            stop_process(dissector)
+            for thread in threads:
+                thread.join(timeout=2)
+            for process in (sniffer, dissector):
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+
+        log(f"Capture stopped. Decoded packets: {packet_count}")
+        log(f"PCAP file: {pcap_path}")
         for message in relay_error:
             log("ERROR: " + message)
-
-    if sniffer.returncode not in (0, -15, 143, None):
-        log(f"whsniff exited with status {sniffer.returncode}")
-    if dissector.returncode not in (0, -15, None):
-        log(f"TShark exited with status {dissector.returncode}")
-
-    return 0 if not relay_error else 1
+        if not interrupted:
+            log(f"ERROR: Capture pipeline ended unexpectedly (whsniff={sniffer.returncode}, TShark={dissector.returncode}).")
+        return 0 if interrupted and not relay_error else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -340,6 +340,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Capture Zigbee traffic with whsniff and decode it using TShark."
     )
     parser.add_argument("--channel", type=int, default=11, help="Zigbee channel (11-26; default: 11)")
+    permission = parser.add_mutually_exclusive_group()
+    permission.add_argument("--no-sudo", action="store_true", help="Run whsniff directly (requires device access)")
+    permission.add_argument("--sudo-noninteractive", action="store_true", help="Run sudo -n without a password prompt; requires pre-authorized sudo")
     parser.add_argument("--whsniff", default="whsniff", help="Path/name of whsniff executable")
     parser.add_argument("--tshark", default="tshark", help="Path/name of TShark executable")
     parser.add_argument("--output-dir", type=Path, default=Path("data/captures"))
@@ -355,6 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    os.umask(0o077)
     signal.signal(signal.SIGINT, stop_handler)
     signal.signal(signal.SIGTERM, stop_handler)
     parser = build_parser()
@@ -363,6 +367,8 @@ def main() -> int:
         parser.error("--include-sensitive-ek requires --events-file")
     try:
         return run(args)
+    except KeyboardInterrupt:
+        return 0
     except (RuntimeError, OSError, ValueError) as exc:
         log(f"ERROR: {exc}")
         return 2

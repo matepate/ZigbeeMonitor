@@ -1,5 +1,362 @@
 # Zigbee Monitor — Live traffic and device message analysis
 
+## Production deployment with Docker Compose
+
+This deployment packages the existing React dashboard, FastAPI/WebSocket
+server, persistent health alerts and MQTT publisher. It preserves the
+single-radio capture architecture and the existing SQLite schema/history;
+no database reset or change to the Zigbee export format is necessary.
+
+### Architecture
+
+```text
+USB sniffer -> whsniff -> capture supervisor -> raw PCAP + SQLite WAL
+                                      |
+                                      v
+                      FastAPI (read-only capture queries)
+                      |    separate alert DB / MQTT outbox -> ioBroker broker
+                      v
+                  Nginx (static dashboard + REST/WS proxy)
+                      |
+                      v
+                    browser
+```
+
+By default only `api` and `web` run in Compose. The capture supervisor
+remains on the Linux host, where the already working whsniff/TShark setup
+and Wireshark workflow are preserved. An optional `compose.capture.yml`
+overlay also runs capture inside a container. **Select exactly one
+capture owner for a USB sniffer and database.** The API is a single process
+with one alert worker and MQTT publisher; do not scale it to replicas.
+Keep SQLite and its WAL on a local filesystem, not a network filesystem.
+
+### Updating an existing installation
+
+1. Stop the old capture supervisor and API before changing files. Stop any
+   existing systemd capture service, if applicable. Keep your original
+   directory or a backup copy. Do not start two capture processes.
+2. Extract the new release into your project directory, keeping the
+   existing `data/`, `config/alerts.json`, `config/zigbee_keys.json`,
+   `config/mqtt.json` and associated private files. Review any existing
+   local configuration before replacing it. The ZIP contains no actual
+   network keys, MQTT passwords, device export, or capture database.
+3. Docker Engine with Docker Compose v2 is needed (including support for
+   long bind-mount syntax). From the project root:
+
+```bash
+mkdir -p data/captures
+cp -n .env.example .env
+id -u
+id -g
+# Edit .env to match the UID and GID owning your current files.
+chmod 600 .env
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+```
+
+For example, if the user ID and group ID are both 1000, the default is
+already correct. Ensure that this numeric UID/GID can read the device map,
+read/write the two SQLite files and their parent directories, and read the
+configuration; never fix this by making keys/databases world writable or
+starting the API as root. The bind mounts deliberately will not create
+missing directories as root. Existing raw capture files stay available on
+the host even after the containers are removed.
+
+4. Start the capture on the host as your normal user, in the same project
+   directory. Use your actual Zigbee channel and existing keys/map paths.
+
+```bash
+python3 backend/capture.py --channel 11
+# Optional decoded events (can grow very large):
+# python3 backend/capture.py --channel 11 --events-file data/events.jsonl
+```
+
+5. Open **http://127.0.0.1:8080** in your browser. The production dashboard
+   serves the compiled static files; no Node.js, npm dev server or separate
+   browser CORS configuration is needed on the host. REST and WebSocket
+   calls use the dashboard origin automatically, including wss:// when
+   served behind HTTPS. Your Vite development workflow still works,
+   with its existing port 5173 and API port 8000.
+
+### Smoke tests and operations
+
+```bash
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS http://127.0.0.1:8080/api/health
+curl -fsS http://127.0.0.1:8080/api/status
+curl -fsS http://127.0.0.1:8080/api/alerts
+docker compose logs --tail=100 api web
+```
+
+- `/healthz` is web-process liveness; the API container has its own internal
+  `/healthz` check. Docker health checks do not automatically restart an
+  unhealthy but still running process.
+- `/readyz` checks that the capture DB and required tables are readable.
+  It returns 503 before the first capture; the web UI and API process
+  can still start. It remains ready for a stopped capture with readable
+  history. `/api/health` includes the capture status as before.
+- The capture supervisor writes a heartbeat even if there is no RF traffic.
+  `/api/status` reports `stale` after 30 seconds without a current heartbeat;
+  this is distinct from a quiet channel. Older capture versions lacking
+  heartbeat data retain their legacy status behaviour. Alert evaluation
+  pauses while the heartbeat is stale rather than claiming recovery.
+- Unexpected capture EOF, disk or pipeline failures result in a nonzero
+  exit. A clean SIGINT/SIGTERM closes the session; a restart recovers an
+  unfinished session using last committed packet evidence. A lock adjacent
+  to the DB prevents another new-version supervisor from writing to the
+  same DB. The lock file can remain on disk; do not unlink it while capture
+  is running. It cannot protect against older versions that ignore the lock.
+- PCAP names now include microseconds. An existing explicit
+  `--pcap-file` is never overwritten. Decoded data is committed at least
+  every two seconds under ordinary operating conditions, even with sparse
+  traffic; a blocked/failing disk can cause a stale heartbeat.
+- Docker restarts processes that exit (`unless-stopped`); the JSON
+  container logs are bounded to three 10 MB files per service. The alert
+  and MQTT outbox databases are retained across service restarts.
+
+```bash
+# Restart dashboard and alert publisher (capture can keep running):
+docker compose restart api web
+# Rebuild after installing a code update:
+docker compose up -d --build
+# Stop services without deleting bind-mounted data:
+docker compose down
+# After a clean stop, use Wireshark on the host to open data/captures/*.pcap.
+```
+
+### Auto-starting host capture (recommended)
+
+The example `deploy/zigbee-capture.service` is a systemd unit template.
+It keeps capture separate from the dashboard, restarts on errors and uses
+the non-root capture user. Before installation:
+
+- Grant **only the intended sniffer** read/write access to the capture user
+  or a dedicated group using your distro's persistent udev rules. Identify
+  the correct vendor/product (and serial if available) via `lsusb` and
+  `udevadm info`; do not grant world-write access to all USB devices.
+  Test `python3 backend/capture.py --no-sudo --channel 11` manually first.
+- Edit the template's user, group, working directory, executable paths and
+  channel to match your installation, including the `ReadWritePaths`
+  directory. Create that directory first. The sample uses
+  `/opt/zigbee-monitor`; do not install it unchanged if you use another path.
+- If the established host setup requires sudo, the original interactive
+  command still works. For an unattended, specifically authorized host
+  deployment, the new `--sudo-noninteractive` only uses `sudo -n whsniff`
+  and never asks for credentials. Any sudoers policy must be narrowly
+  scoped to a trusted root-owned whsniff binary and the intended channel;
+  do not permit passwordless arbitrary commands. The provided sandboxed
+  systemd unit intentionally uses `--no-sudo`, not sudo.
+
+```bash
+sudo install -m 0644 deploy/zigbee-capture.service /etc/systemd/system/zigbee-capture.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now zigbee-capture.service
+systemctl status zigbee-capture.service
+journalctl -u zigbee-capture.service -f
+```
+
+Enable Docker startup at boot according to your distro if it is not already
+enabled. On a capture failure, check the systemd log; restarting the
+dashboard is not a substitute for restoring access to the radio.
+
+### Optional: capture in Docker on Linux
+
+This option is for a functioning libusb-based `whsniff` executable
+(see https://github.com/homewsn/whsniff). The capture Dockerfile installs
+TShark and libusb but deliberately does **not** download a third-party
+sniffer binary or firmware. Supply your trusted, executable Linux whsniff
+binary compiled for the container architecture and compatible with Debian
+Bookworm's libraries (or rebuild it for Bookworm). A binary compiled on
+a newer distribution may fail because of a newer glibc dependency; use
+the host capture deployment if that happens.
+
+1. Stop the old host supervisor/service before enabling the overlay.
+2. Use `lsusb` to identify the sniffer only. For a device at bus 001,
+   device 005, its Linux path is `/dev/bus/usb/001/005`. Check the
+   mapped device permissions using `ls -l` and `stat -c '%g' /dev/bus/usb/001/005`.
+   Use your actual path and group in the .env file, ensure the group has
+   the required read/write permissions on that device and supply the
+   absolute path of your trusted whsniff binary.
+3. Example additions to .env (replace values):
+
+```dotenv
+ZIGBEE_CHANNEL=11
+ZIGBEE_USB_DEVICE=/dev/bus/usb/001/005
+ZIGBEE_USB_GID=1000
+ZIGBEE_WHSNIFF_BIN=/usr/local/bin/whsniff
+```
+
+```bash
+docker compose -f compose.yml -f compose.capture.yml config --quiet
+docker compose -f compose.yml -f compose.capture.yml up -d --build
+docker compose -f compose.yml -f compose.capture.yml ps
+docker compose -f compose.yml -f compose.capture.yml logs -f capture
+```
+
+The overlay maps only the named device (read/write), drops Linux
+capabilities, has no network access, runs whsniff directly (no sudo),
+and runs TShark as that same unprivileged user. It does not expose the
+whole USB bus or use privileged mode. This requires a Linux host and
+a compatible Docker device mapping/USB permission setup (rootless Docker,
+user namespaces, Docker Desktop and different sniffer implementations may
+require a different configuration). USB re-enumeration after unplugging
+or rebooting can change the bus/device path; update .env and recreate
+capture, or prefer the more portable host service. The existing capture
+options can be added to the overlay's command, including an optional
+events file. Use the same two `-f` arguments for `logs`, `stop`, `down`
+and upgrades when running this overlay.
+
+### MQTT from Docker
+
+The API image already includes Paho MQTT. Keep your existing
+`config/mqtt.json` and `config/alerts.json`. Set the MQTT host to an
+address resolvable and reachable **from the API container**. The address
+127.0.0.1 now refers to the API container itself, not the physical host or
+ioBroker. Use your broker's LAN hostname/address or a deliberately shared
+Docker network and broker service name; use TLS and a dedicated
+publish-only credential where supported. The existing topic prefix,
+retained state and QoS 1 outbox behavior are unchanged.
+
+For production, an additional credential option reads the password
+from a private file rather than an environment variable or inline JSON:
+
+```json
+{
+  "enabled": true,
+  "host": "iobroker.local",
+  "port": 8883,
+  "client_id": "zigbee-monitor",
+  "topic_prefix": "zigbee-monitor",
+  "username": "zigbee-monitor",
+  "password_file": "mqtt-password.txt",
+  "tls": true,
+  "ca_file": null
+}
+```
+
+Use the broker's actual hostname/port/TLS configuration. If the broker
+uses a private CA, set `ca_file` to the relative filename of the CA
+certificate in config/. Both file paths above are resolved relative to
+the MQTT JSON file. Create `config/mqtt-password.txt` owned by the
+capture/API UID, mode 0600, with the password on one line. Both files are
+read-only bind mounted; the password filename and contents are not
+included in API MQTT status. Do not set both password_file and password_env.
+The previous environment-based setup still works for
+`"password_env": "ZIGBEE_MQTT_PASSWORD"` (export it prior to starting
+Compose, or use the private .env file). For a different variable name
+add it to the API environment explicitly. File-based credentials are
+preferred because environment variables may be exposed by Docker inspect.
+After changing configuration or credentials run `docker compose restart api`
+(or recreate the API if container environment variables changed).
+
+### Data protection, backup and lifecycle
+
+Persistent files:
+
+| Path | Purpose |
+| --- | --- |
+| data/zigbee_monitor.sqlite3 | All capture sessions and decoded packet metadata |
+| data/zigbee_monitor_alerts.sqlite3 | Alert history, active incidents and MQTT outbox |
+| data/captures/ | Original PCAP capture files |
+| data/zigbee_devices.tsv and *.types.tsv | Exported network/device metadata |
+| config/ | Alert thresholds, keys and MQTT configuration |
+
+The capture database is opened read-only by the API; the API needs the
+writable data mount for its separate alert database and SQLite WAL support.
+Use a dedicated local disk with adequate space, and monitor it:
+
+```bash
+df -h data
+du -sh data/captures data
+python3 scripts/backup.py
+# Or choose an external, private backup destination:
+# python3 scripts/backup.py --output-dir /path/to/private-backups
+```
+
+The backup script uses SQLite's online backup API (including committed
+WAL data) for each existing database, verifies SQLite integrity, and writes
+a manifest with SHA-256 checksums. Backups of the two databases are
+individually consistent, not a joint atomic transaction. For a complete
+point-in-time backup stop both capture and API, run the script, and copy
+data/captures/, the device map and config/ separately to encrypted
+storage. PCAPs, decrypted metadata, keys and MQTT credentials are
+sensitive. The script does not copy keys or packet recordings.
+
+To restore, stop capture and API, preserve the current files and WAL/SHM
+sidecars as a backup, replace both database files from verified backups
+and remove only the **old** corresponding sidecars while processes are
+stopped. Restore matching config/device maps and PCAPs, ensure ownership
+and permissions are correct, then restart services. Do not copy a live
+SQLite main file alone or mix old WAL/SHM sidecars with a restored DB.
+Test restore on an isolated copy first. A restored MQTT outbox can
+republish historical events; consumers should deduplicate by event_id.
+
+No automatic packet/PCAP/alert deletion has been enabled: historical
+analysis and the MQTT outbox are retained deliberately. The existing
+database and PCAP recordings will grow with traffic; the optional JSONL
+file also grows continuously. Establish a disk-space alert and an archive
+schedule appropriate for your volume. For planned rotation, stop capture
+and API, take a complete archive, then start a new database/recording
+directory (keeping the alert DB/outbox separately if appropriate).
+The dashboard queries only the configured database; archives can be
+opened independently. Avoid deleting active PCAPs or purging packets
+directly from a live database. Long-running high-volume use still needs
+local capacity/load testing and an operational retention policy.
+
+### Security and maintenance
+
+- The dashboard binds to loopback by default. Only Nginx is published;
+  FastAPI is not exposed as a host port. No Vite development server,
+  root capture/API/dashboard process, privileged Docker container or
+  Docker socket mount is required.
+- The application has no built-in authentication. For remote use place it
+  behind an **authenticated HTTPS reverse proxy or VPN** with restricted
+  access to your trusted network; preserve the browser Host header and
+  forward WebSocket upgrade headers. Keep the loopback binding when the
+  reverse proxy runs on the same host. Do not expose port 8080 directly
+  to the internet or assume CORS provides authentication.
+- The production API disables cross-origin browser CORS and rejects
+  mismatched WebSocket origins; clients without Origin are allowed for
+  machine access. The production reverse proxy has basic security
+  headers, cache control and bounded request logs without query strings.
+  The frontend uses local/system fonts rather than remote font downloads.
+- Images use a narrow Docker context allowlist; real configurations,
+  PCAPs, SQLite databases and credentials are mounted at runtime only.
+  Python production dependencies are pinned to the tested versions,
+  frontend dependencies use npm ci and the existing lock file. Base-image
+  tags are maintained upstream, not immutable digests; rebuild and run
+  tests periodically and scan images/dependencies for your environment.
+- Health checks and heartbeats measure service/database availability,
+  not RF capture completeness. A single radio cannot guarantee complete
+  observation of every device. Monitor disk space, container/host logs,
+  last packet time, capture heartbeat, MQTT connection and outbox size.
+  Do not run redundant alert publishers with the same client ID.
+
+### Production regression checks
+
+```bash
+python3 -m pip install -r requirements-test.txt -r requirements-mqtt.txt
+python3 -m unittest discover -s tests -q
+cd frontend
+npm ci
+npm run build
+node --test tests/*.test.cjs
+```
+
+The new backend tests exercise exclusive capture ownership, stale
+heartbeat/readiness, same-origin WebSockets, a simulated capture pipeline
+including quiet-period flushes and SIGTERM, backup integrity, MQTT password
+file handling and static Compose defaults. The real radio and Docker
+daemon remain deployment-environment checks: run the smoke test commands
+above once with your actual hardware and MQTT broker. A successful
+application-level test does not certify the USB overlay on every Linux
+distribution.
+
+---
+
+
 This project starts one Nordic `whsniff` capture, feeds its PCAP stream to TShark,
 and saves the raw capture and optional normalized JSON Lines events. The
 SQLite-backed FastAPI/WebSocket service and browser dashboard provide live
@@ -1644,3 +2001,397 @@ cd frontend
 node --test tests/healthCorrelation.test.cjs
 npm run build
 ```
+
+## Automatic network health detection and alerting
+
+The FastAPI application now starts an independent alert monitor when its
+lifespan starts. The browser does not need to be open. It observes the latest
+**running** capture session only; viewed historical sessions and dashboard
+history filters do not affect automatic alert rules. No packets are
+transmitted and whsniff ownership is unchanged.
+
+### Configure alerts
+
+Edit the new `config/alerts.json` on the API host. The server checks its
+configuration approximately every two seconds; save a syntactically valid
+JSON file. Changes apply automatically without a restart. Missing settings
+use defaults; unknown properties, invalid types, out-of-range values and
+invalid JSON pause the monitor and expose an error. Existing active alerts
+are preserved during an invalid configuration or temporary database error.
+Setting `enabled` to false deliberately closes incidents with a disabled
+or configuration-change reason. A change to valid rules closes previous
+incidents administratively and resets pending streaks, rather than calling
+them recoveries. Set an individual threshold to JSON null to disable its
+rule.
+
+Default configuration:
+
+| Rule | Default trigger (per complete 60-second window) |
+| --- | ---: |
+| Captured channel airtime | 10% |
+| Coordinator MAC repeat rate | 10% |
+| Device MAC repeat rate | 10% |
+| Coordinator observed hop changes | 15 |
+| Device observed hop changes | 3 |
+| Coordinator advertised source-path changes | 15 |
+| Device advertised source-path changes | 3 |
+
+These are initial diagnostic settings, **not standardized Zigbee limits**.
+Adapt them to your environment. For quiet end devices a longer window or
+lower minimum sample count may be more appropriate.
+
+Other configuration options:
+
+- `window_seconds`: 60 (10–3600). Non-overlapping UTC epoch-aligned
+  intervals; no partial windows or overlapping evidence.
+- `settle_seconds`: 5 (0–120), delay after a window ends to allow writes
+  to arrive. Increasing this can help when ingest is delayed.
+- `raise_after`: 2 (1–100), consecutive eligible windows at or above
+  the threshold needed to open one alert.
+- `clear_after`: 2 (1–100), consecutive eligible windows at or below
+  the recovery threshold (and strictly below trigger).
+- `recovery_ratio`: 0.8 (>0, ≤1), multiplier applied to the trigger
+  threshold to calculate the recovery threshold. A 10% trigger therefore
+  recovers at ≤8%; a route threshold of 3 recovers at an integer count ≤2.
+- `min_retry_frames`: 20 (1–1000000) eligible captured MAC transmissions
+  per scope/window, using the existing suspected-repeat detector.
+- `min_route_comparisons`: 5 (1–1000000) comparable route observations
+  for each separate route metric, per scope/window.
+- `min_airtime_frames`: 20 (1–1000000) captured frames in a window, with
+  complete recorded positive frame lengths; >100% estimated utilization
+  is not considered a usable alert measurement.
+
+Percentage thresholds must be >0 and ≤100; route thresholds must be positive
+integers ≤1000000. All thresholds are inclusive. The global recovery ratio and
+sample minima apply to all relevant rules. Network and device rules may be
+disabled independently for each metric.
+
+For example, default timings require two successive 60-second breaches
+plus the 5-second settling delay; the poll itself may add a few more seconds.
+A shorter window can detect issues faster but may have fewer usable samples.
+
+### What gets measured and persisted
+
+The monitor reuses the history analyzer's already validated MAC retransmission,
+observed hop-change, advertised-path-change and channel-airtime calculations.
+It queries a single read-only snapshot of the capture database with one
+previous window for baseline context when available. That prior window can
+establish a retransmission or flow comparison across a boundary, but only
+measurements in the new half-open interval [start, end) count towards
+alerting. Very sparse flows may have no previous observation in this bounded
+context. Network retry rates are totals of eligible frames and suspected
+repeats, not averages of device percentages. Network route counts sum
+per-device transitions (not unique repairs); observed and advertised changes
+are checked separately. Channel airtime includes all captured frames with
+known lengths, even unresolved, foreign and bad-checksum frames.
+
+Low sample counts, insufficient route comparisons, missing lengths, missing
+retry metadata, or an unobserved scope do not count as zero or as successful
+recovery. They reset consecutive streaks, while existing active incidents
+remain active with unavailable evidence. The monitor evaluates the newest
+completed window only; it does not replay old sessions or missed windows
+after API downtime. A skipped window resets persistence streaks. The
+session must be marked running, but no sensor data are manufactured when
+a capture is silent or crashes without closing its session.
+
+Alert incidents, pending/recovery streaks and the last evaluated window are
+transactionally stored in a **separate SQLite file**, by default
+`data/zigbee_monitor_alerts.sqlite3` (derived from your capture database's
+filename). Restarting the API preserves incident identities, deduplication
+and history. Only one incident is opened for a scope/metric until recovery or
+administrative closure. A session ending/changing closes its incidents
+without marking them recovered. Historical alert records remain stored;
+no automatic purge is performed. This file may be backed up separately.
+The original capture database is opened read-only by the API, and no
+capture schema migration is necessary.
+
+### Dashboard and notifications
+
+The new **Automatic network alerts** panel appears above Network health.
+It displays active incidents, pending counts, monitor status, the last
+evaluated time, captured evidence, trigger/recovery thresholds, peak severity,
+scope and session. Filter by scope, issue or device name, and expand Alert
+history to see recently closed and recovered incidents. Device alerts link
+to device history. Expand Alert configuration to see the currently applied
+server settings and the file location.
+
+The server writes an alert-open warning and a recovery/administrative-close
+message to its logs, even with no browser connected. The dashboard polls the
+read-only endpoint every five seconds. Click **Enable browser notifications**
+to opt in to system notifications for newly observed incidents while the
+dashboard is open (if the browser supports Notifications and grants
+permission; localhost/HTTPS normally required). The initial snapshot does
+not notify existing incidents again. This is not a background push service;
+no email, MQTT, webhook or external service is configured by default.
+
+### API and installation
+
+The read-only endpoint:
+
+```text
+GET /api/alerts?limit=100
+```
+
+returns monitor configuration/status, every active incident and the most
+recent closed/recovered incidents (limit 1–500). Each incident includes its
+persistent ID, metric, scope, threshold, recovery threshold, first breach
+window end, opening/ending time, last usable observation, current evidence
+availability and peak value. Configuration is edited on the API host rather
+than exposed as an unauthenticated write endpoint. Existing REST endpoints
+and WebSocket protocol remain unchanged.
+
+Restart the API and frontend after copying the updated project. The default
+launch command remains the same. Optional new CLI arguments let you override
+the config and alert database:
+
+```bash
+python3 backend/api.py --database data/zigbee_monitor.sqlite3 \
+    --alerts-config config/alerts.json \
+    --alerts-database data/zigbee_monitor_alerts.sqlite3
+```
+
+Run one API process/worker for normal deployments. Alerts require the API
+process to keep running, write permission for the separate alerts database,
+and an active capture. The dashboard can otherwise continue using the
+existing read-only data APIs. If moving or renaming the capture DB, specify
+the matching alerts DB explicitly to keep incident history. Alert DB files
+are ignored by Git under the default naming convention and data directory.
+
+Run tests with `python -m unittest discover -s tests -q`; for frontend
+correlation tests and build, use `cd frontend`,
+`node --test tests/healthCorrelation.test.cjs` and `npm run build`.
+
+## MQTT alerts for ioBroker
+
+This release adds an optional independent MQTT publisher to the server-side
+alert engine. It publishes only alert lifecycle and current alert status
+information, not packet payloads, network keys or decrypted Zigbee traffic.
+The capture supervisor, exporter, Wireshark plugin, alert thresholds and
+existing capture database are unchanged.
+
+### Install and configure
+
+MQTT is disabled until explicitly enabled. To use it, install the optional
+Paho MQTT 2.x client in the same Python environment that runs FastAPI:
+
+```bash
+python -m pip install -r requirements-mqtt.txt
+cp -n config/mqtt.example.json config/mqtt.json
+```
+
+Edit your own ignored `config/mqtt.json`. Example for an MQTT broker at the
+ioBroker host (replace the hostname, username, port and prefix as needed):
+
+```json
+{
+  "enabled": true,
+  "host": "iobroker.local",
+  "port": 1883,
+  "client_id": "zigbee-monitor",
+  "topic_prefix": "zigbee-monitor",
+  "username": "zigbee-monitor",
+  "password_env": "ZIGBEE_MQTT_PASSWORD",
+  "tls": false,
+  "ca_file": null
+}
+```
+
+For an unauthenticated local test broker, set username and password_env to
+null. For authentication, set the named environment variable in the API
+process before starting it (Bash example avoiding a password in shell
+history):
+
+```bash
+read -rs -p "MQTT password: " ZIGBEE_MQTT_PASSWORD; echo
+export ZIGBEE_MQTT_PASSWORD
+```
+
+For a service, use a protected service environment file or equivalent secret
+management. Never put actual credentials in the example file or Git.
+The MQTT password is not returned by the REST API or included in event
+payloads. For encrypted connections set tls to true, select the broker's
+TLS port (often 8883), and optionally set ca_file to your CA PEM file
+(absolute or relative to the MQTT config directory). The client verifies
+certificate trust and broker hostname; there is no insecure-skip option.
+Use TLS when carrying credentials or sensitive alert data over an untrusted
+network. A trusted private broker with restricted publish permissions is
+recommended. Each monitor needs a unique client_id and topic_prefix when
+sharing a broker, to avoid competing connections and overwritten retained
+state.
+
+Restart FastAPI after enabling/disabling MQTT or changing its settings
+(alert thresholds in alerts.json still hot reload). The default optional
+config path is config/mqtt.json. If the file is absent, MQTT stays disabled.
+To specify another location:
+
+```bash
+python3 backend/api.py --database data/zigbee_monitor.sqlite3 \
+    --mqtt-config config/mqtt.json
+```
+
+The example is checked in; the local config is ignored by Git. Invalid
+MQTT configuration, absent credentials or missing optional dependencies do
+not disable the core monitor. Once valid settings enable MQTT, incidents are
+queued even if the client dependency or broker is temporarily unavailable.
+A malformed configuration at startup cannot establish a delivery destination;
+the regular alert history still works.
+
+### Topic contract
+
+With topic_prefix zigbee-monitor, subscribe to `zigbee-monitor/#`:
+
+| Topic | QoS | Retain | Payload |
+| --- | --- | --- | --- |
+| zigbee-monitor/alerts/events | 1 | No | JSON event: raised, recovered, or closed |
+| zigbee-monitor/alerts/active | 1 | Yes | JSON object with active_count and active incidents |
+| zigbee-monitor/alerts/active_count | 1 | Yes | Integer count of active incidents |
+| zigbee-monitor/status | 1 | Yes | JSON publisher online/offline and monitor status (when online) |
+
+The event stream is the automation interface. Each event contains
+schema_version, source_id (the configured client ID), event_id (unique UUID,
+stable for retries), event (raised, recovered or closed), timestamp (Unix
+seconds), and incident (the same incident record as the REST alert history,
+including its ID, scope, session, network identity, device identity,
+metric, threshold, last_value, peak_value and timestamps).
+A recovered event means evidence met the configured recovery rule; a closed
+event means an administrative action such as a session ending or rule change.
+Do not interpret closed as proof of healthy operation.
+
+Example (illustrative, real event includes additional incident fields):
+
+```json
+{
+  "schema_version": 1,
+  "source_id": "zigbee-monitor",
+  "event_id": "4121b7fb7e944aa795fb1259d4ba5547",
+  "event": "raised",
+  "timestamp": 1798506005,
+  "incident": {
+    "id": 42,
+    "status": "active",
+    "session_id": 7,
+    "channel": 11,
+    "scope": "device",
+    "scope_id": "00124b0000000001:1a62:1111",
+    "network_id": "00124b0000000001:1a62",
+    "name": "Kitchen sensor",
+    "metric": "retry_pct",
+    "last_value": 25,
+    "threshold": 10,
+    "recovery_threshold": 8
+  }
+}
+```
+
+Use the retained active JSON as the authoritative current incident list
+when connecting later; active_count is a convenient numeric state. The two
+retained topics are separate MQTT messages and may briefly differ while
+updating. Event messages are not retained, so an incident from before MQTT
+was enabled is not replayed as a new event. Existing active alerts are
+included in the current snapshot. The publisher sends status and current
+state on connection and updates them on changes or roughly every 30 seconds.
+The offline status is published on graceful shutdown and configured as the
+MQTT last will for unexpected disconnection. Publisher online does not
+prove that capture is running; inspect monitor_status too. If the monitor's
+state cannot be read, it does not overwrite the retained active state with
+an invented empty list.
+
+### Use in ioBroker
+
+Configure the ioBroker MQTT adapter either as a client of the same MQTT
+broker or as the broker that the monitor connects to. Subscribe to
+zigbee-monitor/# and inspect the created states under the adapter instance.
+The exact state ID depends on the adapter's configured topic mapping.
+Keep the event topic as a JSON string or adjust the script for its JSON
+parsing configuration.
+
+For example, an ioBroker JavaScript adapter script can listen to event
+updates (replace the state ID below with the one actually created in your
+Objects view):
+
+```javascript
+const EVENT_STATE = "mqtt.0.zigbee-monitor.alerts.events";
+const seen = new Set();
+
+on({ id: EVENT_STATE, change: "any" }, (obj) => {
+    try {
+        const val = obj.state.val;
+        const message = typeof val === "string" ? JSON.parse(val) : val;
+        if (!message || !message.event_id || !message.incident) return;
+        if (seen.has(message.event_id)) return;
+        seen.add(message.event_id);
+        if (seen.size > 2000) seen.delete(seen.values().next().value);
+        const a = message.incident;
+        log("Zigbee " + message.event + ": " + a.name + " / " +
+            a.metric + " = " + a.last_value + " (threshold " + a.threshold + ")");
+        // Add your own notification or automation here.
+    } catch (e) {
+        log("Invalid Zigbee alert JSON: " + e.message, "warn");
+    }
+});
+```
+
+The sample deduplication set is in memory only. Persist processed event_id
+values in ioBroker, or make actions idempotent, if repeated automation
+actions must be avoided across restarts. Use received event timestamps for
+delayed incident notifications (a backlog may represent an already recovered
+condition). Prefer the retained active state for any automation deciding
+whether an incident is currently active.
+
+To check the broker independently, if you have the Mosquitto CLI installed:
+
+```bash
+mosquitto_sub -h iobroker.local -p 1883 -t 'zigbee-monitor/#' -v
+```
+
+Add your broker's authentication/TLS options as appropriate. Do not put
+secrets in a publicly visible command transcript.
+
+### Delivery guarantees and diagnostics
+
+Whenever the MQTT destination is enabled at API startup, opening, recovering
+or administratively closing an incident atomically inserts an event into a
+durable outbox in the existing **separate alert SQLite database**. The
+publisher drains it in chronological insertion order with MQTT QoS 1.
+Events are deleted from the outbox only following PUBACK from the broker.
+Paho reconnects and the publisher retries failed sends independently of
+alert evaluation. Pending events survive API or broker outages and API
+restarts. QoS 1 is at-least-once delivery to the broker, not exactly-once
+processing by ioBroker or proof that a subscriber received an event.
+A retry after an ambiguous acknowledgement can deliver an event again;
+event_id remains identical and consumers should deduplicate it.
+
+The outbox is bound to the broker host/port, TLS choice, username, client ID
+and topic prefix at the time the event was queued. Changing those settings
+does not silently forward pending incidents to a different destination.
+Such entries remain held in SQLite until that original destination is
+configured again. Password rotation using the same username does not change
+the destination. Disabling MQTT stops sending and queuing new events; it does
+not erase previously queued events. There is no automatic outbox purge:
+if the broker is disconnected indefinitely, the queue can grow with
+incident transitions.
+
+The Automatic network alerts panel and GET /api/alerts now show MQTT
+state (disabled, connecting, connected, retrying or configuration error),
+broker/prefix, queued event count, count held for other destinations, last
+successful event timestamp in this publisher process and any delivery error.
+The MQTT status contains no password or password environment variable.
+Use one API process/worker for normal deployments; run additional monitors
+under unique client IDs and topic prefixes. MQTT does not subscribe to
+command topics or control Zigbee devices.
+
+The publisher automatically creates its outbox table in the alerts database
+on startup/first use. No manual migration of the capture database or capture
+supervisor restart is needed. Restart the API and frontend after copying the
+updated files. MQTT remains entirely optional for installations that don't
+need it.
+
+### Tests
+
+Run the standard backend suite using
+`python -m unittest discover -s tests -q`. A separate optional loopback
+broker test is included: install requirements-mqtt.txt and the test-only
+amqtt package, then run `python -m unittest tests.test_mqtt_broker -v`.
+The actual protocol test checks QoS 1 delivery, event order, retained current
+state, no retained lifecycle events and graceful offline status. No
+external broker or ioBroker installation is necessary for these tests.

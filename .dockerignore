@@ -1,0 +1,17 @@
+# Allowlist: keep private captures, keys, configs, host binaries and .env
+# out of the Docker build context, even if a future Dockerfile uses COPY .
+**
+!backend/
+!backend/*.py
+!docker/
+!docker/*.Dockerfile
+!docker/nginx.conf
+!requirements-production.txt
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/
+!frontend/src/**

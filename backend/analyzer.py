@@ -313,7 +313,7 @@ SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS capture_sessions (
   id INTEGER PRIMARY KEY, started_at REAL NOT NULL, ended_at REAL,
-  channel INTEGER NOT NULL, pcap_path TEXT, device_map_path TEXT
+  channel INTEGER NOT NULL, pcap_path TEXT, device_map_path TEXT, heartbeat_at REAL
 );
 CREATE TABLE IF NOT EXISTS topology_device_names (
   session_id INTEGER NOT NULL REFERENCES capture_sessions(id),
@@ -346,10 +346,13 @@ CREATE INDEX IF NOT EXISTS idx_packets_session_timestamp ON packets(session_id,t
 
 
 class StatsStore:
-    def __init__(self, db_path: Path, channel: int, pcap_path: Path, map_path: Path | None, resolver: DeviceResolver | None = None):
+    def __init__(self, db_path: Path, channel: int, pcap_path: Path, map_path: Path | None, resolver: DeviceResolver | None = None, *, recover_abandoned: bool = False):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(db_path))
         self.db.executescript(SCHEMA)
+        self.heartbeat_enabled = recover_abandoned
+        if "heartbeat_at" not in {row[1] for row in self.db.execute("PRAGMA table_info(capture_sessions)")}:
+            self.db.execute("ALTER TABLE capture_sessions ADD COLUMN heartbeat_at REAL")
         self._ensure_column("src_mac16", "INTEGER")
         self._ensure_column("dst_mac16", "INTEGER")
         self._ensure_column("src_address_layer", "TEXT")
@@ -364,9 +367,16 @@ class StatsStore:
             self._ensure_column(column, sql_type)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_src_key ON packets(session_id,src_device_key,timestamp)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_dst_key ON packets(session_id,dst_device_key,timestamp)")
+        if recover_abandoned:
+            # Called only by the supervisor holding the exclusive writer lock.
+            # Last committed evidence is a conservative end after an unclean exit.
+            self.db.execute("""UPDATE capture_sessions SET ended_at=MAX(started_at,
+                COALESCE((SELECT MAX(timestamp) FROM packets WHERE session_id=capture_sessions.id), started_at))
+                WHERE ended_at IS NULL""")
         self.db.execute(
-            "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path) VALUES (?,?,?,?)",
-            (time.time(), channel, str(pcap_path), str(map_path) if map_path else None),
+            "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path,heartbeat_at) VALUES (?,?,?,?,?)",
+            (time.time(), channel, str(pcap_path), str(map_path) if map_path else None,
+             time.time() if self.heartbeat_enabled else None),
         )
         self.session_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
         # Freeze the device map for this capture. MAC relay names and addresses
@@ -430,6 +440,8 @@ class StatsStore:
             self.counters["fcs_status_present"] += 1
 
     def flush(self) -> None:
+        if self.heartbeat_enabled:
+            self.db.execute("UPDATE capture_sessions SET heartbeat_at=? WHERE id=?", (time.time(), self.session_id))
         self.db.commit()
 
     def snapshot(self) -> dict:

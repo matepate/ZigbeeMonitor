@@ -288,7 +288,10 @@ def main():
                     if not ieee or not 0 <= nwk <= 0xFFFF:
                         continue
                     assigned = object_names.get((instance, ieee))
-                    name = get_device_name(device, ieee_raw, ieee, assigned, include_model=bool(args.objects))
+                    if nwk == 0x0000:
+                        name = "Coordinator"
+                    else:
+                        name = get_device_name(device, ieee_raw, ieee, assigned, include_model=bool(args.objects))
                     named_count += bool(assigned)
                     display_name = f"{name} [{source}]"
                     devices[(epid, pan_id, nwk)].append(display_name)

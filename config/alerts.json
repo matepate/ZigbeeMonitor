@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "window_seconds": 60,
+  "settle_seconds": 5,
+  "raise_after": 2,
+  "clear_after": 2,
+  "recovery_ratio": 0.8,
+  "min_retry_frames": 20,
+  "min_route_comparisons": 5,
+  "min_airtime_frames": 20,
+  "thresholds": {
+    "channel_airtime_pct": 10,
+    "network_retry_pct": 10,
+    "device_retry_pct": 10,
+    "network_hop_changes": 15,
+    "device_hop_changes": 3,
+    "network_advertised_changes": 15,
+    "device_advertised_changes": 3
+  }
+}

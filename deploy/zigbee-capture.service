@@ -1,0 +1,30 @@
+# Example only: replace peter and /opt/zigbee-monitor with your real user/path.
+# Set up a least-privilege udev rule granting that user/group access to
+# the selected sniffer; this service deliberately cannot use sudo.
+[Unit]
+Description=Zigbee Monitor capture supervisor
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=peter
+Group=peter
+WorkingDirectory=/opt/zigbee-monitor
+ExecStart=/usr/bin/python3 /opt/zigbee-monitor/backend/capture.py --no-sudo --whsniff /usr/local/bin/whsniff --channel 11
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/zigbee-monitor/data
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

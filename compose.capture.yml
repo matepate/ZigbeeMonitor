@@ -1,0 +1,49 @@
+# Optional Linux-only USB capture overlay. Stop host capture before enabling!
+# docker compose -f compose.yml -f compose.capture.yml up -d --build
+services:
+  capture:
+    build:
+      context: .
+      dockerfile: docker/capture.Dockerfile
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    user: "${ZIGBEE_UID:-1000}:${ZIGBEE_GID:-1000}"
+    group_add:
+      - "${ZIGBEE_USB_GID:-1000}"
+    network_mode: none
+    devices:
+      - "${ZIGBEE_USB_DEVICE:?Set exact USB device path}:${ZIGBEE_USB_DEVICE:?Set exact USB device path}:rw"
+    environment:
+      HOME: /tmp
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ZIGBEE_WHSNIFF_BIN:?Set absolute path of compatible whsniff executable}
+        target: /usr/local/bin/whsniff
+        read_only: true
+        bind:
+          create_host_path: false
+    command: ["python", "backend/capture.py", "--no-sudo", "--channel", "${ZIGBEE_CHANNEL:-11}"]
+    stop_grace_period: 30s

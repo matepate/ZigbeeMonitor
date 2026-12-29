@@ -30,8 +30,8 @@ BAND_ORDER={"poor":0,"moderate":1,"good":2,"unknown":3}
 
 def network_health(db, session_id, start, end, *, quality_mode="auto",
                    change_threshold=3, retry_threshold_pct=10.0, min_retry_frames=20,
-                   include_timeline=False, timeline_device_keys=(), timeline_bin_seconds=0):
-    timeline = HealthTimeline(start,end,quality_mode,min_retry_frames,timeline_device_keys,timeline_bin_seconds) if include_timeline else None
+                   include_timeline=False, timeline_device_keys=(), timeline_bin_seconds=0, timeline_all_devices=False):
+    timeline = HealthTimeline(start,end,quality_mode,min_retry_frames,timeline_device_keys,timeline_bin_seconds,all_devices=timeline_all_devices) if include_timeline else None
     # Reuse the exact current graph evidence and link-quality assessment, but
     # do not cap at the dashboard's visible link limit.
     graph=topology_graph(db,session_id,start,end,network_id=None,focus=None,

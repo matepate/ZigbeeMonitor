@@ -9,3 +9,12 @@ frontend/dist/
 nvbackup*
 shepherd*
 objects.jsonl
+*_alerts.sqlite3*
+alerts.sqlite3*
+config/mqtt.json
+.env
+.env.*
+!.env.example
+config/mqtt-password*
+*.capture.lock
+backups/
