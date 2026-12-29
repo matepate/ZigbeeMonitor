@@ -31,7 +31,9 @@ if __package__:
     from .device_history import device_history, history_devices, parse_device_key
     from .network_health import network_health
     from .airtime_history import frame_airtime_ms
-    from .alerts import AlertStore, AlertMonitor
+    from .alerts import AlertStore, AlertMonitor, read_config
+    from .device_monitor import read_activity
+    from .storage_status import storage_status
     from .mqtt_alerts import MQTTPublisher
     from .retry_metadata import RETRY_COLUMNS
 else:
@@ -42,7 +44,9 @@ else:
     from device_history import device_history, history_devices, parse_device_key
     from network_health import network_health
     from airtime_history import frame_airtime_ms
-    from alerts import AlertStore, AlertMonitor
+    from alerts import AlertStore, AlertMonitor, read_config
+    from device_monitor import read_activity
+    from storage_status import storage_status
     from mqtt_alerts import MQTTPublisher
     from retry_metadata import RETRY_COLUMNS
 
@@ -446,7 +450,8 @@ class DashboardRepository:
 def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interval: float = 0.5,
                alerts_config: str | Path | None = None, alerts_database: str | Path | None = None,
                enable_alert_monitor: bool = True, mqtt_config: str | Path | None = None,
-               same_origin: bool | None = None) -> FastAPI:
+               same_origin: bool | None = None, capture_dir: str | Path | None = None,
+               retention_config: str | Path | None = None) -> FastAPI:
     if same_origin is None:
         same_origin = os.getenv("ZIGBEE_SAME_ORIGIN", "0") == "1"
     repo = DashboardRepository(Path(db_path))
@@ -454,6 +459,8 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     alert_path = Path(alerts_database) if alerts_database is not None else repo.db_path.with_name(repo.db_path.stem+"_alerts.sqlite3")
     if alert_path.resolve()==repo.db_path.resolve() or (alert_path.exists() and repo.db_path.exists() and alert_path.samefile(repo.db_path)):
         raise ValueError("Alert database must be separate from capture database")
+    pcap_dir=Path(capture_dir) if capture_dir is not None else repo.db_path.parent/"captures"
+    retention_path=Path(retention_config) if retention_config is not None else Path(__file__).resolve().parent.parent/"config"/"retention.json"
     store = AlertStore(alert_path)
     monitor = AlertMonitor(repo.db_path,store,config_path)
     mqtt_path=Path(mqtt_config) if mqtt_config is not None else Path(__file__).resolve().parent.parent/"config"/"mqtt.json"
@@ -596,6 +603,20 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     def airtime(window_seconds: int = Query(60, ge=10, le=3600)):
         return repo.airtime(window_seconds)
 
+    @app.get("/api/storage")
+    def storage():
+        return storage_status(repo.db_path,alert_path,pcap_dir,retention_path,retention_config is not None)
+
+    @app.get("/api/device-monitoring")
+    def device_monitoring():
+        try:
+            cfg=read_config(config_path)
+        except (OSError,ValueError):
+            raise HTTPException(503,"Device monitoring configuration is invalid")
+        result=read_activity(repo.db_path,cfg["device_monitoring"],time.time())
+        result["alerts_enabled"]=cfg["enabled"] and enable_alert_monitor
+        return result
+
     @app.get("/api/alerts")
     def alerts(limit: int = Query(100,ge=1,le=500)):
         result=store.view(limit)
@@ -674,9 +695,11 @@ def main():
     parser.add_argument("--alerts-database", type=Path, help="Separate alert SQLite database (default: next to capture DB)")
     parser.add_argument("--no-access-log", action="store_true", help="Disable Uvicorn request logging (reverse proxy logs requests without query strings)")
     parser.add_argument("--mqtt-config", type=Path, help="MQTT publisher JSON (default: config/mqtt.json, optional)")
+    parser.add_argument("--capture-dir",type=Path,help="Directory to measure PCAP files (default: captures next to DB)")
+    parser.add_argument("--retention-config",type=Path,help="Retention JSON file used for comparison (default: config/retention.json)")
     args = parser.parse_args()
     import uvicorn
-    uvicorn.run(create_app(args.database, args.poll_interval, args.alerts_config, args.alerts_database, mqtt_config=args.mqtt_config), host=args.host, port=args.port, workers=1, timeout_graceful_shutdown=15, access_log=not args.no_access_log)
+    uvicorn.run(create_app(args.database, args.poll_interval, args.alerts_config, args.alerts_database, mqtt_config=args.mqtt_config,capture_dir=args.capture_dir,retention_config=args.retention_config), host=args.host, port=args.port, workers=1, timeout_graceful_shutdown=15, access_log=not args.no_access_log)
 
 
 app = create_app()

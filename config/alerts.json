@@ -16,5 +16,13 @@
     "device_hop_changes": 3,
     "network_advertised_changes": 15,
     "device_advertised_changes": 3
+  },
+  "device_monitoring": {
+    "battery_low_pct": 20,
+    "battery_recovery_margin_pct": 5,
+    "battery_max_age_hours": 168,
+    "inactivity_hours": 24,
+    "inactivity_scope": "all",
+    "devices": {}
   }
 }

@@ -6,6 +6,7 @@ import RoutingTopology from "./RoutingTopology";
 import DeviceHistory, { HistoryRequest } from "./DeviceHistory";
 import NetworkHealth from "./NetworkHealth";
 import NetworkAlerts from "./NetworkAlerts";
+import {StoragePanel,DeviceMonitor} from "./MonitoringPanels";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
@@ -122,6 +123,8 @@ export default function App() {
       <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
     </section>
     <NetworkAlerts api={API} onOpenHistory={openHistory}/>
+    <StoragePanel api={API}/>
+    <DeviceMonitor api={API} onOpenHistory={openHistory}/>
     <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>
     <section className="grid-two">
       <Panel title="Packet activity" note="Recent packets received by the dashboard">

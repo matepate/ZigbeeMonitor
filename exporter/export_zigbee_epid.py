@@ -239,6 +239,10 @@ def install_plugin(tsv_path, plugin_dir):
     target_types = Path(str(tsv_target) + ".types.tsv")
     if source_types.is_file() and source_types.resolve() != target_types.resolve():
         shutil.copy2(source_types, target_types)
+    source_power = Path(str(tsv_path) + ".power.tsv")
+    target_power = Path(str(tsv_target) + ".power.tsv")
+    if source_power.is_file() and source_power.resolve() != target_power.resolve():
+        shutil.copy2(source_power,target_power)
     print(f"Installed Lua plugin: {lua_target}")
     print(f"Installed device map: {tsv_target}")
     print("Restart Wireshark to load the installed plugin.")
@@ -254,6 +258,7 @@ def main():
     instances = dict(args.instance)
     devices = defaultdict(list)
     device_types = defaultdict(set)
+    power_sources = defaultdict(set)
     total_devices = 0
     network_count = 0
 
@@ -304,6 +309,11 @@ def main():
                         entries.append(display_name)
                     if role in ("coordinator", "router", "enddevice"):
                         device_types[(epid, pan_id, nwk)].add("end_device" if role == "enddevice" else role)
+                    power = str(device.get("powerSource","")).strip().casefold()
+                    if power == "battery":
+                        power_sources[(epid,pan_id,nwk)].add("battery")
+                    elif power.startswith("mains") or power in ("dc source","dc"):
+                        power_sources[(epid,pan_id,nwk)].add("mains")
                     source_count += 1
                     total_devices += 1
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -345,6 +355,12 @@ def main():
             for role in sorted(types):
                 out.write(f"{epid}\t{pan_id:04x}\t{nwk:04x}\t{role}\n")
     print(f"Device types: {type_path} ({len(device_types)} addresses)")
+    power_path = Path(str(output_path) + ".power.tsv")
+    with power_path.open("w",encoding="utf-8") as out:
+        for (epid,pan,nwk),sources in sorted(power_sources.items()):
+            for source in sorted(sources):
+                out.write(f"{epid}\t{pan:04x}\t{nwk:04x}\t{source}\n")
+    print(f"Power sources: {power_path} ({len(power_sources)} addresses)")
 
     print()
     print(f"Exported {total_devices} devices")

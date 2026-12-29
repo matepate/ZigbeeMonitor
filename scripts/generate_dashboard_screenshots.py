@@ -22,23 +22,32 @@ sys.path.insert(0,str(ROOT))
 from backend.analyzer import DeviceResolver, StatsStore, normalize_packet
 from backend.api import create_app
 from backend.alerts import DEFAULT_CONFIG
+from backend.retention import DEFAULT as RETENTION_DEFAULT
 
 
 def seed(directory: Path):
     mapping=directory/"demo-devices.tsv"
     networks=[
-        ("00124b0000000001",0x1a62,[(0,"Coordinator [zigbee.0]","coordinator"),(0x1111,"Living room sensor [zigbee.0]","end_device"),(0x2222,"Hall repeater [zigbee.0]","router"),(0x3333,"Kitchen plug [zigbee.0]","router")]),
+        ("00124b0000000001",0x1a62,[(0,"Coordinator [zigbee.0]","coordinator"),(0x1111,"Living room sensor [zigbee.0]","end_device"),(0x2222,"Hall repeater [zigbee.0]","router"),(0x3333,"Kitchen plug [zigbee.0]","router"),(0x4444,"Window sensor [zigbee.0]","end_device")]),
         ("00124b0000000002",0x1a63,[(0,"Coordinator [zigbee.2]","coordinator"),(0x1111,"Garden climate [zigbee.2]","end_device"),(0x2222,"Garage repeater [zigbee.2]","router"),(0x3333,"Patio light [zigbee.2]","router")]),
     ]
     mapping.write_text("".join(f"{e}\t{p:04x}\t{a:04x}\t{n}\n" for e,p,devices in networks for a,n,t in devices))
     Path(str(mapping)+".types.tsv").write_text("".join(f"{e}\t{p:04x}\t{a:04x}\t{t}\n" for e,p,devices in networks for a,n,t in devices))
+    Path(str(mapping)+".power.tsv").write_text("".join(f"{e}\t{p:04x}\t{a:04x}\tbattery\n" for e,p,devices in networks for a,n,t in devices if t=="end_device"))
+    policy=copy.deepcopy(RETENTION_DEFAULT);policy["enabled"]=True
+    (directory/"retention.json").write_text(json.dumps(policy))
+    pcap_dir=directory/"captures";pcap_dir.mkdir()
+    # Sparse dummy file sizes for the documentation UI, never real captures.
+    for i in range(3):
+        with (pcap_dir/f"zigbee_20261229_12000{i}_ch11.pcap").open("wb") as file:
+            file.truncate(24*1024*1024)
     db=directory/"demo.sqlite3"
     resolver=DeviceResolver(mapping)
-    store=StatsStore(db,11,None,mapping,resolver)
+    store=StatsStore(db,11,None,mapping,resolver,recover_abandoned=True,retention_settings=policy)
     rng=random.Random(384)
     now=time.time()
     start=int(now//30)*30-900
-    store.db.execute("UPDATE capture_sessions SET started_at=? WHERE id=?",(start,store.session_id))
+    store.db.execute("UPDATE capture_sessions SET started_at=?,activity_observed_since=? WHERE id=?",(start,start,store.session_id))
     frame=0
 
     def add(ts,pan,src,dst,msrc,mdst,dsn,extra=None,fcs=True,length=74):
@@ -99,12 +108,17 @@ def seed(directory: Path):
         add(begin+available*.6,0x7d01,0x7777,0,0x7777,0,bucket,fcs=True)
         if bucket%4==0:
             add(begin+available*.7,0x1a62,0x2222,0,0x2222,0,bucket,fcs=False)
+    for pan,pct,voltage in ((0x1a62,29,25),(0x1a63,164,30)):
+        add(now-15,pan,0x1111,0,0x1111,0,7001,{"zbee_aps.cluster":1,"zbee_zcl.cmd.id":10,
+            "zbee_zcl.dir":True,"zbee_zcl_general.power_config.attr.batt_percentage":pct,
+            "zbee_zcl_general.power_config.attr.batt_voltage":voltage})
     store.flush()
     store.close()
     with sqlite3.connect(db) as con:
-        con.execute("UPDATE capture_sessions SET ended_at=NULL")
+        con.execute("UPDATE capture_sessions SET ended_at=NULL,heartbeat_at=?",(time.time(),))
     cfg=copy.deepcopy(DEFAULT_CONFIG)
     cfg.update(raise_after=1,clear_after=2)
+    cfg["device_monitoring"]["inactivity_hours"]=.1
     cfg["thresholds"]["channel_airtime_pct"]=.3
     cfg["thresholds"]["network_retry_pct"]=8
     cfg["thresholds"]["device_retry_pct"]=8
@@ -119,6 +133,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium",type=Path,help="Path to installed Chromium; omit for Playwright browser")
     parser.add_argument("--output",type=Path,default=ROOT/"docs/screenshots")
+    parser.add_argument("--new-panels-only",action="store_true",help="Render only the new storage and device panels.")
     args=parser.parse_args()
     from playwright.sync_api import sync_playwright
     from starlette.staticfiles import StaticFiles
@@ -128,7 +143,7 @@ def main():
     args.output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="zigbee-doc-demo-") as directory:
         db,alerts,mqtt=seed(Path(directory))
-        app=create_app(db, alerts_config=alerts, mqtt_config=mqtt, same_origin=True)
+        app=create_app(db, alerts_config=alerts, mqtt_config=mqtt, same_origin=True,retention_config=Path(directory)/"retention.json")
         app.mount("/",StaticFiles(directory=ROOT/"frontend/dist",html=True),name="frontend")
         server=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False))
         sock=socket.socket()
@@ -179,7 +194,28 @@ def main():
                                     animations="disabled")
                     print(name,flush=True)
                 crop(page.locator("header.topbar"),page.locator("#network-alerts"),page.locator("section.metrics"),"01-live-summary")
+                page.locator("#storage-usage .monitor-card").first.wait_for(timeout=30000)
+                page.locator("#device-monitoring .monitor-device-table tbody tr").first.wait_for(timeout=30000)
                 shot(page.locator("#network-alerts"),"02-automatic-alerts")
+                shot(page.locator("#storage-usage"),"17-storage-retention")
+                shot(page.locator("#device-monitoring"),"18-battery-device-activity")
+                # Verify the new panel's filters against known synthetic data.
+                filters=page.locator('select[aria-label="Battery and activity filter"]')
+                filters.select_option("low")
+                page.locator("#device-monitoring tbody").get_by_text("Living room sensor [zigbee.0]",exact=True).wait_for(timeout=5000)
+                assert page.locator("#device-monitoring tbody tr").count()==1
+                filters.select_option("battery")
+                assert page.locator("#device-monitoring tbody tr").count()==3
+                page.locator('select[aria-label="Device activity coordinator"]').select_option("00124b0000000002:1a63")
+                page.locator("#device-monitoring tbody").get_by_text("Garden climate [zigbee.2]",exact=True).wait_for(timeout=5000)
+                assert page.locator("#device-monitoring tbody tr").count()==1
+                filters.select_option("all")
+                page.locator('select[aria-label="Device activity coordinator"]').select_option("all")
+                if args.new_panels_only:
+                    print("Browser page errors:",errors,flush=True)
+                    browser.close()
+                    if errors: raise RuntimeError("Dashboard page errors detected")
+                    return
                 health=page.locator("#network-health")
                 crop(health,page.locator("#health-trends"),health,"03-health-overview")
                 trend=page.locator("#health-trends")

@@ -142,3 +142,24 @@
 .mqtt-alert-status>div{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;min-width:0;overflow-wrap:anywhere}
 .mqtt-alert-status strong{color:#dbe8ed}
 .mqtt-alert-status small{font-size:11px;overflow-wrap:anywhere}
+
+/* Storage and passive device telemetry */
+.monitor-updated{font-size:11px;color:#91a4b7;white-space:nowrap;align-self:center}
+.monitor-storage-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px;margin:12px 0}
+.monitor-card{display:flex;flex-direction:column;gap:7px;min-width:0;background:#101a22;border:1px solid #293d49;border-radius:8px;padding:14px}
+.monitor-card>span{font-size:12px;font-weight:600;color:#a6bbc9}
+.monitor-card>strong{font:500 25px "DM Mono",monospace;overflow-wrap:anywhere}
+.monitor-card small{font:11px "DM Sans",sans-serif;color:#91a4b7;line-height:1.55}
+.monitor-track{height:6px;border-radius:4px;background:#293b46;overflow:hidden;min-width:42px}
+.monitor-track i{height:100%;display:block;border-radius:4px}
+.monitor-subheading{font-size:13px;margin:19px 0 9px}
+.monitor-policy-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px}
+.monitor-policy-grid>div{border:1px solid #293d49;border-radius:8px;padding:12px;background:#101a22}
+.monitor-policy-grid h3{margin:0 0 9px;font-size:12px;color:#a6bbc9}
+.monitor-policy-grid dl{display:grid;grid-template-columns:1fr auto;gap:7px 10px;margin:0;font-size:11px}
+.monitor-policy-grid dt{color:#91a4b7}.monitor-policy-grid dd{margin:0;text-align:right;font-weight:600}
+.monitor-rule-line{display:flex;align-items:center;flex-wrap:wrap;gap:7px 15px;padding:10px;background:#101a22;border:1px solid #293d49;border-radius:6px;margin:10px 0 15px;font-size:11px;color:#a6bbc9}
+.monitor-device-table{max-height:570px}.monitor-device-table th{position:sticky;top:0;background:#17242e;z-index:1}
+.monitor-device-table td{white-space:normal;vertical-align:top;min-width:115px;max-width:290px;overflow-wrap:anywhere}
+.monitor-device-table td:first-child{min-width:205px}.monitor-device-table .monitor-track{margin:5px 0}
+.monitor-activity-grid{grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr))}

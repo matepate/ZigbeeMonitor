@@ -186,6 +186,7 @@ class RetentionTests(unittest.TestCase):
                     with closing(sqlite3.connect(fixture.db)) as db:
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM packets").fetchone()[0],1)
                         self.assertIsNone(db.execute("SELECT pcap_path FROM capture_sessions").fetchone()[0])
+                        self.assertFalse(json.loads(db.execute("SELECT retention_settings FROM capture_sessions").fetchone()[0])["pcap"]["enabled"])
                 finally:
                     fixture.doCleanups()
 

@@ -1,0 +1,124 @@
+import {memo,useEffect,useState} from "react";
+
+type Row=Record<string,any>;
+const fmt=(n:number|null|undefined,d=1)=>n==null?"—":n.toLocaleString(undefined,{maximumFractionDigits:d});
+const bytes=(n:number|null|undefined)=>{if(n==null)return "—";const u=["B","KiB","MiB","GiB","TiB"];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++}return fmt(v,i===0?0:2)+" "+u[i]};
+const stamp=(t:number|null|undefined)=>t==null?"—":new Date(t*1000).toLocaleString();
+const duration=(s:number|null|undefined)=>s==null?"—":s>=86400?fmt(s/86400)+" d":s>=3600?fmt(s/3600)+" h":s>=60?fmt(s/60)+" min":fmt(Math.max(0,s),0)+" s";
+function usePoll(api:string,path:string,interval:number){
+  const [data,setData]=useState<Row|null>(null),[error,setError]=useState("");
+  useEffect(()=>{
+    let live=true,timer=0;const controller=new AbortController();
+    async function poll(){
+      try{const r=await fetch(api+path,{signal:controller.signal,cache:"no-store"});
+        if(!r.ok)throw new Error(r.status===404?"Restart the updated API to enable this panel.":`HTTP ${r.status}`);
+        const result=await r.json();if(live){setData(result);setError("")}}
+      catch(e){if(live)setError(e instanceof Error?e.message:"API unavailable")}
+      finally{if(live)timer=window.setTimeout(poll,interval)}
+    }
+    void poll();return()=>{live=false;controller.abort();window.clearTimeout(timer)};
+  },[api,path,interval]);
+  return {data,error};
+}
+function Progress({value,color}:{value:number;color:string}){
+  return <div className="monitor-track" aria-hidden="true"><i style={{width:Math.max(0,Math.min(100,value))+"%",background:color}}/></div>;
+}
+const limit=(v:number|null|undefined,unit:string)=>v==null?"—":v===0?"Unlimited":fmt(v)+" "+unit;
+const ageLimit=(v:number|null|undefined)=>v==null?"Disabled":duration(v*3600);
+function Policy({p}:{p:Row}){
+  return <div className="monitor-policy-grid">
+    <div><h3>Maintenance</h3><dl><dt>Automatic deletion</dt><dd className={p.enabled?"health-good":"health-warn"}>{p.enabled?"Enabled":"Disabled"}</dd>
+      <dt>Check interval</dt><dd>{duration(p.check_interval_seconds)}</dd><dt>Minimum free reserve</dt><dd>{p.minimum_free_mib?bytes(p.minimum_free_mib*1048576):"Disabled"}</dd></dl></div>
+    <div><h3>PCAP files</h3><dl><dt>Recording</dt><dd className={p.pcap.enabled?"health-good":"health-muted"}>{p.pcap.enabled?"Enabled":"Disabled"}</dd>
+      <dt>Age limit</dt><dd>{limit(p.pcap.max_age_days,"days")}</dd><dt>Total budget</dt><dd>{limit(p.pcap.max_total_mib,"MiB")}</dd>
+      <dt>Rotate by size</dt><dd>{limit(p.pcap.rotate_mib,"MiB")}</dd><dt>Rotate by time</dt><dd>{limit(p.pcap.rotate_minutes,"min")}</dd></dl></div>
+    <div><h3>SQLite packets</h3><dl><dt>Age limit</dt><dd>{limit(p.database.max_age_days,"days")}</dd>
+      <dt>Row limit</dt><dd>{limit(p.database.max_rows,"rows")}</dd><dt>In-use size target</dt><dd>{limit(p.database.max_size_mib,"MiB")}</dd></dl></div>
+  </div>;
+}
+function StoragePanelImpl({api}:{api:string}){
+  const {data:d,error}=usePoll(api,"/api/storage",15000);
+  const p=d?.pcap,db=d?.database,a=d?.alerts_database,applied=d?.applied_retention,configured=d?.configured_retention;
+  const policy=applied||configured;
+  const pcapBudget=policy?.enabled&&policy.pcap.max_total_mib?policy.pcap.max_total_mib*1048576:null;
+  const dbBudget=policy?.enabled&&policy.database.max_size_mib?policy.database.max_size_mib*1048576:null;
+  const reserve=policy?.enabled?policy.minimum_free_mib*1048576:0;
+  return <section className="panel" id="storage-usage">
+    <div className="panel-head"><div><h2>Storage & retention</h2><p>Capture files, SQLite allocation and available filesystem space</p></div><small className="monitor-updated">{d?stamp(d.timestamp):"Loading storage…"}</small></div>
+    {error&&<div className="alert" role="status">{error}{d?" · showing last successful reading":""}</div>}
+    {d&&<>
+      <div className="monitor-storage-grid">
+        <div className="monitor-card"><span>PCAP recordings</span><strong>{bytes(p.total_bytes)}</strong><small>{fmt(p.file_count,0)} files · {bytes(p.managed_bytes)} managed</small>
+          {pcapBudget&&<><Progress value={100*p.managed_bytes/pcapBudget} color={p.managed_bytes>pcapBudget?"#ed8282":"#54c6a5"}/><small>{fmt(100*p.managed_bytes/pcapBudget)}% of {bytes(pcapBudget)} quota</small></>}
+          <small>{p.unmanaged_count} unmanaged · {bytes(p.unmanaged_bytes)}{!p.directory_exists?" · directory absent":""}</small></div>
+        <div className="monitor-card"><span>Capture database</span><strong>{bytes(db.total_bytes)}</strong><small>DB {bytes(db.main_bytes)} · WAL {bytes(db.wal_bytes)} · SHM/journal {bytes(db.shm_bytes+db.journal_bytes)}</small>
+          {dbBudget&&db.in_use_bytes!=null&&<><Progress value={100*db.in_use_bytes/dbBudget} color={db.in_use_bytes>dbBudget?"#ed8282":"#54c6a5"}/><small>{fmt(100*db.in_use_bytes/dbBudget)}% of {bytes(dbBudget)} in-use target</small></>}
+          <small>{bytes(db.in_use_bytes)} in use · {bytes(db.reusable_bytes)} reusable</small><small>{db.auto_vacuum===2?"Incremental vacuum":db.auto_vacuum===0?"Legacy DB · offline compaction available":db.auto_vacuum===1?"Full auto-vacuum":"Page information unavailable"}</small></div>
+        <div className="monitor-card"><span>Alert database</span><strong>{bytes(a.total_bytes)}</strong><small>Incidents and durable MQTT outbox (not pruned by capture policy)</small></div>
+      </div>
+      <h3 className="monitor-subheading">Filesystems</h3>
+      <div className="monitor-storage-grid">{d.filesystems.map((f:Row,i:number)=>{
+        const percent=f.total_bytes?100*f.used_bytes/f.total_bytes:0;
+        const warn=reserve>0&&f.available_bytes<reserve;
+        return <div className="monitor-card" key={i}><span>{f.roles.join(" · ")}</span><strong className={warn?"health-poor":""}>{bytes(f.available_bytes)} <small>available</small></strong><Progress value={percent} color={warn?"#ed8282":percent>=90?"#e1b45c":"#54c6a5"}/><small>{bytes(f.used_bytes)} used of {bytes(f.total_bytes)} · {fmt(percent)}% used</small>{warn&&<small className="health-poor">Below configured free-space reserve</small>}</div>
+      })}</div>
+      <h3 className="monitor-subheading">Retention policy {applied?(d.capture_session?.live?"· applied by running capture":"· last capture"):"· configured (not verified)"}</h3>
+      {d.retention_config_error&&<div className="alert">Cannot read retention config: {d.retention_config_error}</div>}
+      {policy&&<Policy p={policy}/>}
+      {applied&&configured&&!d.retention_matches_config&&<details className="health-thresholds"><summary>Configured policy differs from applied settings (restart or CLI override)</summary><Policy p={configured}/></details>}
+      {!applied&&<p className="footnote">Restart the upgraded capture supervisor to report its actual startup policy.</p>}
+      <p className="footnote">PCAP directory: <code>{p.path}</code> · Configuration: <code>{d.retention_config_path}</code>. File lengths include SQLite sidecars; available space is measured on the containing filesystem. Limits are retention targets, not hard quotas. Unmanaged files and alert history are not automatically deleted.</p>
+    </>}
+    {!d&&!error&&<p className="empty">Reading storage statistics…</p>}
+  </section>;
+}
+const batteryLabels:Record<string,string>={not_identified:"Not identified",unknown:"No valid % report",stale:"Stale reading",low:"Low battery",ok:"Normal"};
+const idleLabels:Record<string,string>={disabled:"Not monitored",capture_unavailable:"Capture unavailable",network_unobserved:"Network not observed",warming_up:"Observing",inactive:"Inactive",active:"Active"};
+function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+  const {data:d,error}=usePoll(api,"/api/device-monitoring",5000);
+  const [network,setNetwork]=useState("all"),[filter,setFilter]=useState("all"),[query,setQuery]=useState("");
+  const all:Row[]=d?.devices||[],cfg=d?.settings;
+  const matching=all.filter(r=>(network==="all"||r.network_id===network)&&
+    (filter==="all"||filter==="battery"&&r.battery_powered||filter==="low"&&r.battery_status==="low"||
+     filter==="inactive"&&r.inactivity_status==="inactive"||filter==="unknown"&&r.battery_powered&&["stale","unknown"].includes(r.battery_status))&&
+    (!query||[r.name,r.device_key,r.network_name,r.device_type].join(" ").toLowerCase().includes(query.toLowerCase())));
+  const rows=matching.slice().sort((a,b)=>Number(b.inactivity_status==="inactive")-Number(a.inactivity_status==="inactive")||Number(b.battery_status==="low")-Number(a.battery_status==="low")||a.name.localeCompare(b.name));
+  return <section className="panel" id="device-monitoring">
+    <div className="panel-head"><div><h2>Battery & device activity</h2><p>Latest observed battery values and source transmissions by coordinator</p></div><small className="monitor-updated">{d?stamp(d.as_of):"Loading devices…"}</small></div>
+    {error&&<div className="alert" role="status">{error}{d?" · showing last successful reading":""}</div>}
+    {d?.status==="upgrade_capture"&&<div className="alert">Restart the upgraded capture supervisor to initialize device telemetry.</div>}
+    {d?.status==="capture_unavailable"&&<div className="alert">Capture is not live. Last reported values are shown; absence of packets is not evidence of device inactivity.</div>}
+    <div className="monitor-storage-grid monitor-activity-grid">
+      {[
+        ["Known devices",all.length,"Latest exported map"],
+        ["Battery devices",all.filter(r=>r.battery_powered).length,"Exported or observed battery evidence"],
+        ["Low battery",all.filter(r=>r.battery_status==="low").length,"Valid recent percentage readings"],
+        ["Inactive devices",all.filter(r=>r.inactivity_status==="inactive").length,"Full observation window"],
+      ].map(([label,count,sub])=><div className="monitor-card" key={String(label)}><span>{label}</span><strong className={count&&["Low battery","Inactive devices"].includes(String(label))?"health-poor":""}>{d?fmt(Number(count),0):"—"}</strong><small>{sub}</small></div>)}
+    </div>
+    {cfg&&<div className="monitor-rule-line"><span>Low battery ≤ {cfg.battery_low_pct==null?"disabled":fmt(cfg.battery_low_pct)+"%"}</span><span>Recovery +{fmt(cfg.battery_recovery_margin_pct)} points</span><span>Report freshness {ageLimit(cfg.battery_max_age_hours)}</span><span>Inactivity ≥ {ageLimit(cfg.inactivity_hours)} · {cfg.inactivity_scope.replaceAll("_"," ")}</span><span className={d?.alerts_enabled?"health-good":"health-muted"}>{d?.alerts_enabled?"Alerts enabled":"Alerts disabled"}</span><small>{Object.keys(cfg.devices||{}).length} device overrides</small></div>}
+    <div className="communication-controls">
+      <label>Coordinator<select aria-label="Device activity coordinator" value={network} onChange={e=>setNetwork(e.target.value)}><option value="all">All coordinators</option>{(d?.networks||[]).map((n:Row)=><option key={n.id} value={n.id}>{n.name}{n.observed?"":" (not observed)"}</option>)}</select></label>
+      <label>Show<select aria-label="Battery and activity filter" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All known devices</option><option value="battery">Battery devices</option><option value="low">Low battery</option><option value="inactive">Inactive devices</option><option value="unknown">Unknown / stale battery</option></select></label>
+      <label className="communication-grow">Find device<input className="alert-search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Name, address or coordinator"/></label>
+    </div>
+    <div className="table-wrap monitor-device-table"><table><thead><tr><th>Device</th><th>Battery</th><th>Last percentage report</th><th>Voltage</th><th>Last transmission</th><th>Activity / threshold</th><th>Investigation</th></tr></thead><tbody>
+      {rows.map(r=><tr key={r.device_key}>
+        <td><strong>{r.name}</strong><small className="subline">{r.network_name} · {r.device_type.replaceAll("_"," ")}</small><small className="subline mono">{r.device_key}</small></td>
+        <td><div className={r.battery_status==="low"?"health-poor":r.battery_status==="stale"?"health-warn":""}><strong>{r.battery_pct==null?"—":fmt(r.battery_pct)+"%"}</strong></div>
+          {r.battery_pct!=null&&<Progress value={r.battery_pct} color={r.battery_status==="low"?"#ed8282":r.battery_status==="stale"?"#91a4b7":"#54c6a5"}/>}
+          <small className="subline">{batteryLabels[r.battery_status]||r.battery_status} · {r.battery_evidence}</small>{r.battery_powered&&<small className="subline">Limit {r.battery_threshold_pct==null?"off":fmt(r.battery_threshold_pct)+"%"}</small>}</td>
+        <td>{stamp(r.battery_pct_at)}<small className="subline">{duration(r.battery_age_seconds)}{r.battery_age_seconds!=null?" ago":""}</small></td>
+        <td>{r.battery_voltage_v==null?"—":fmt(r.battery_voltage_v)+" V"}<small className="subline">{stamp(r.battery_voltage_at)}</small></td>
+        <td>{stamp(r.last_tx)}<small className="subline">{r.last_tx==null?"Not observed":duration(r.last_tx_age_seconds)+" ago"}</small></td>
+        <td><span className={r.inactivity_status==="inactive"?"tag alert-open":r.inactivity_status==="active"?"tag known":"tag"}>{idleLabels[r.inactivity_status]||r.inactivity_status}</span><small className="subline">Limit {duration(r.inactivity_threshold_seconds)}</small>
+          {r.inactivity_status==="warming_up"&&<small className="subline">Coverage {duration(r.coverage_seconds)}</small>}</td>
+        <td><button className="graph-button" onClick={()=>onOpenHistory(r.device_key,undefined,3600,d?.session?.id)}>Device history</button></td>
+      </tr>)}
+      {!rows.length&&<tr><td colSpan={7} className="empty">{d?(all.length?"No matching devices.":"No known devices in the latest capture inventory."):"Loading…"}</td></tr>}
+    </tbody></table></div>
+    <p className="footnote">Battery percentage is reported by the device; voltage is not converted into a guessed percentage. Inactivity means no captured source frames, including MAC-only polls; a device can be working but asleep or outside receiver range. A network must be observed and the capture must cover the entire configured window. State survives packet pruning, but resets on new captures to avoid short-address reuse. Alert rules are configured in <code>config/alerts.json</code>.</p>
+  </section>;
+}
+export const StoragePanel=memo(StoragePanelImpl);
+export const DeviceMonitor=memo(DeviceMonitorImpl);

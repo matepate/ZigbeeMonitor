@@ -226,7 +226,7 @@ def run_locked(args: argparse.Namespace, policy: dict, recording: bool, managed_
         log("  " + " ".join(tshark_cmd))
         log(f"Saving raw capture to: {pcap_path}" if pcap_path else "PCAP recording disabled; live TShark decoding continues.")
         store = StatsStore(args.database, args.channel, pcap_path, device_map, resolver,
-                           recover_abandoned=True)
+                           recover_abandoned=True, retention_settings={**policy, "pcap": {**policy["pcap"], "enabled": recording}})
         stack.callback(store.close)
         log(f"SQLite statistics database: {args.database}")
 

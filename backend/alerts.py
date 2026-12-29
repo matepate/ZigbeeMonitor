@@ -14,9 +14,11 @@ import uuid
 
 if __package__:
     from .retention import retained_column, retained_start
+    from .device_monitor import DEFAULT_DEVICE_RULES, validate_device_rules, activity_view
     from .network_health import network_health
 else:
     from retention import retained_column, retained_start
+    from device_monitor import DEFAULT_DEVICE_RULES, validate_device_rules, activity_view
     from network_health import network_health
 
 LOG = logging.getLogger("uvicorn.error")
@@ -24,23 +26,26 @@ DEFAULT_CONFIG = {
     "enabled": True, "window_seconds": 60, "settle_seconds": 5,
     "raise_after": 2, "clear_after": 2, "recovery_ratio": .8,
     "min_retry_frames": 20, "min_route_comparisons": 5, "min_airtime_frames": 20,
+    "device_monitoring": DEFAULT_DEVICE_RULES,
     "thresholds": {"channel_airtime_pct": 10, "network_retry_pct": 10,
         "device_retry_pct": 10,"network_hop_changes": 15,"device_hop_changes": 3,
         "network_advertised_changes": 15,"device_advertised_changes": 3}
 }
 METRIC_NAMES = {"retry_pct":"Suspected MAC repeat rate","hop_changes":"Observed hop changes",
-                "advertised_changes":"Advertised path changes","airtime_pct":"Captured channel airtime"}
+                "advertised_changes":"Advertised path changes","airtime_pct":"Captured channel airtime",
+                "battery_pct":"Low battery","inactivity_seconds":"No observed device transmissions"}
 
 
 def validate_config(raw):
     if not isinstance(raw,dict) or set(raw)-set(DEFAULT_CONFIG):
         raise ValueError("Unknown or invalid alert settings")
     cfg = copy.deepcopy(DEFAULT_CONFIG)
-    cfg.update({k:v for k,v in raw.items() if k!="thresholds"})
+    cfg.update({k:v for k,v in raw.items() if k not in ("thresholds","device_monitoring")})
     thresholds = raw.get("thresholds",{})
     if not isinstance(thresholds,dict) or set(thresholds)-set(cfg["thresholds"]):
         raise ValueError("Unknown or invalid alert threshold")
     cfg["thresholds"].update(thresholds)
+    cfg["device_monitoring"]=validate_device_rules(raw.get("device_monitoring",{}))
     if type(cfg["enabled"]) is not bool:
         raise ValueError("enabled must be true or false")
     for key,lo,hi in (
@@ -83,7 +88,8 @@ def capture_snapshot(db_path, cfg, now):
         db.execute("BEGIN")
         cols={r[1] for r in db.execute("PRAGMA table_info(capture_sessions)")}
         hb="heartbeat_at" if "heartbeat_at" in cols else "NULL AS heartbeat_at"
-        row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb},{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+        activity_since="activity_observed_since" if "activity_observed_since" in cols else "NULL AS activity_observed_since"
+        row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb},{retained_column(db)},{activity_since} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
         if not row:
             return {"status":"waiting_for_capture","session":None}
         session=dict(row)
@@ -97,14 +103,16 @@ def capture_snapshot(db_path, cfg, now):
         if start<session["started_at"]:
             return {"status":"warming_up","session":session,"window_end":end}
         if start<retained_start(session):
-            return {"status":"capture_retention_gap","session":session,"window_end":end}
+            return {"status":"capture_retention_gap","session":session,"window_start":start,"window_end":end,
+                    "activity":activity_view(db,session,cfg["device_monitoring"],now)}
         before=max(retained_start(session),start-step)
         # Exclude exact end from this window, so counts cannot recur next time.
         result=network_health(db,session["id"],before,math.nextafter(float(end),-math.inf),
             include_timeline=True,timeline_bin_seconds=step,timeline_all_devices=True,
             min_retry_frames=cfg["min_retry_frames"])
         return {"status":"monitoring","session":session,"window_start":start,"window_end":end,
-                "timeline":result["timeline"]}
+                "timeline":result["timeline"],
+                "activity":activity_view(db,session,cfg["device_monitoring"],now)}
 
 
 def measurements(snapshot,cfg):
@@ -144,6 +152,39 @@ def measurements(snapshot,cfg):
             n=p[comp]
             add(s["scope"],s["id"],s["name"],metric,p[metric],p[metric],n,
                 "Insufficient comparable route observations" if n<cfg["min_route_comparisons"] else None,s["network_id"])
+    out.update(activity_measurements(snapshot,cfg))
+    return out
+
+
+def activity_measurements(snapshot,cfg):
+    """State-based telemetry needs no retained packet history."""
+    start,end,session=snapshot["window_start"],snapshot["window_end"],snapshot["session"]
+    out={}
+    activity=snapshot.get("activity",{})
+    for device in activity.get("devices",[]):
+        key=device["device_key"]
+        def add_device(metric,value,threshold,recovery,reason,direction="high",observed_at=None):
+            ident=f"device|{key}|{metric}"
+            out[ident]={"key":ident,"scope":"device","scope_id":key,"name":device["name"],
+                "network_id":device["network_id"],"metric":metric,"label":METRIC_NAMES[metric],
+                "threshold":threshold,"recovery_threshold":recovery,"direction":direction,
+                "value":value if not reason else None,"count":int(not reason),"denominator":1,
+                "unavailable_reason":reason,"session_id":session["id"],"channel":session["channel"],
+                "window_start":start,"window_end":end,"observed_at":observed_at,
+                "evaluated_at":activity.get("as_of")}
+        limit=device["battery_threshold_pct"]
+        if device["battery_powered"] and limit is not None:
+            reason=("Capture not live" if activity.get("status")!="monitoring" else
+                    "No current valid battery percentage" if not device["battery_fresh"] else None)
+            add_device("battery_pct",device["battery_pct"],limit,
+                min(100,limit+cfg["device_monitoring"]["battery_recovery_margin_pct"]),reason,"low",device["battery_pct_at"])
+        limit=device["inactivity_threshold_seconds"]
+        if limit is not None:
+            reason=None if device["inactivity_ready"] else {
+                "capture_unavailable":"Capture not live","network_unobserved":"Network not observed on channel",
+                "warming_up":"Inactivity observation window not yet covered"}.get(device["inactivity_status"],"No activity evidence")
+            add_device("inactivity_seconds",device["inactivity_seconds"],limit,limit*cfg["recovery_ratio"],reason,
+                       observed_at=device["last_tx"])
     return out
 
 
@@ -224,19 +265,22 @@ class AlertStore:
             state.update(config=cfg,session_key=session_key,session=session,status=snapshot["status"],
                          checked_at=now,config_error=None)
             if snapshot["status"] in ("capture_stale","capture_retention_gap"):
-                for rule in state["rules"].values():
+                for key,rule in state["rules"].items():
+                    if snapshot["status"]=="capture_retention_gap" and snapshot.get("activity",{}).get("status")=="monitoring" and key.rsplit("|",1)[-1] in ("battery_pct","inactivity_seconds"):
+                        continue
                     rule.update(high=0,low=0)
                     if rule.get("active_id"):
                         a=self._incident(db,rule["active_id"])
                         a.update(evidence_available=False,last_checked_at=now,
                                  unavailable_reason="Capture heartbeat is stale" if snapshot["status"]=="capture_stale" else "Alert window was pruned by retention")
                         self._write_incident(db,rule["active_id"],a)
-            if snapshot["status"]=="monitoring" and cfg["enabled"]:
+            retained_state_only=snapshot["status"]=="capture_retention_gap" and snapshot.get("activity",{}).get("status")=="monitoring"
+            if (snapshot["status"]=="monitoring" or retained_state_only) and cfg["enabled"]:
                 end=snapshot["window_end"]
                 previous=state["last_window_end"]
                 if previous is None or end>previous:
                     contiguous=previous is not None and end-previous==cfg["window_seconds"]
-                    observed=measurements(snapshot,cfg)
+                    observed=activity_measurements(snapshot,cfg) if retained_state_only else measurements(snapshot,cfg)
                     old_rules=state["rules"]
                     new_rules={}
                     usable=0
@@ -253,22 +297,26 @@ class AlertStore:
                             if active:
                                 a=self._incident(db,active)
                                 a.update(evidence_available=False,last_checked_at=now,
-                                    unavailable_reason=m["unavailable_reason"] if m else "Scope not observed in window")
+                                    unavailable_reason=m["unavailable_reason"] if m else "Alert window was pruned by retention" if retained_state_only else "Scope not observed in window")
                                 self._write_incident(db,active,a)
                         elif active:
                             a=self._incident(db,active)
+                            lower=m.get("direction")=="low"
                             a.update(last_value=m["value"],last_measurement=m,last_checked_at=now,
-                                last_observed_at=end,peak_value=max(a["peak_value"],m["value"]),
+                                last_observed_at=end,peak_value=(min if lower else max)(a["peak_value"],m["value"]),
                                 evidence_available=True,unavailable_reason=None)
                             # Inclusive recovery at the configured hysteresis
                             # boundary (for integer metrics it may be fractional).
-                            low=low+1 if m["value"]<=m["recovery_threshold"] and m["value"]<m["threshold"] else 0
+                            recovered=(m["value"]>=m["recovery_threshold"] and m["value"]>m["threshold"]) if lower else (
+                                m["value"]<=m["recovery_threshold"] and m["value"]<m["threshold"])
+                            low=low+1 if recovered else 0
                             self._write_incident(db,active,a)
                             if low>=cfg["clear_after"]:
                                 self._close(db,active,now,"threshold_cleared",events)
                                 active=None;low=high=0
                         else:
-                            high=high+1 if m["value"]>=m["threshold"] else 0
+                            breached=m["value"]<=m["threshold"] if m.get("direction")=="low" else m["value"]>=m["threshold"]
+                            high=high+1 if breached else 0
                             if high>=cfg["raise_after"]:
                                 a={**m,"status":"active","opened_at":now,"ended_at":None,"end_reason":None,
                                    "first_breach_window_end":end-(high-1)*cfg["window_seconds"],

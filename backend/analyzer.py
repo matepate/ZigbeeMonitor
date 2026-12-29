@@ -14,11 +14,13 @@ from typing import Any
 
 if __package__:
     from .retention import ensure_schema
+    from .device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
     from .message_types import MESSAGE_COLUMNS, classify_message
     from .topology_metadata import extract_topology
     from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
     from retention import ensure_schema
+    from device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
     from message_types import MESSAGE_COLUMNS, classify_message
     from topology_metadata import extract_topology
     from retry_metadata import RETRY_COLUMNS, extract_retry_metadata
@@ -149,6 +151,7 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
 
     return {
         **classify_message(layers),
+        "battery": extract_battery(layers),
         **extract_retry_metadata(layers),
         "topology_metadata": extract_topology(layers, parse_int),
         "timestamp": timestamp if timestamp is not None else time.time(),
@@ -186,9 +189,11 @@ class DeviceResolver:
         self.networks_by_pan = defaultdict(set)
         self.names = defaultdict(list)
         self.device_types = defaultdict(set)
+        self.power_sources = defaultdict(set)
         if map_path:
             self.load(map_path)
             self.load_types(Path(str(map_path) + ".types.tsv"))
+            self.load_power(Path(str(map_path) + ".power.tsv"))
 
     @staticmethod
     def parse_hex(value: str, bits: int) -> int:
@@ -238,6 +243,23 @@ class DeviceResolver:
                         self.device_types[key].add("end_device" if kind=="enddevice" else kind)
                 except ValueError as exc:
                     raise ValueError(f"{path}:{line_no}: {exc}") from exc
+
+    def load_power(self, path: Path) -> None:
+        if not path.is_file():
+            return
+        with path.open(encoding="utf-8", newline="") as handle:
+            for i,row in enumerate(csv.reader(handle,delimiter="\t"),1):
+                if not row:
+                    continue
+                try:
+                    epid,pan,nwk,source=row
+                    key=(epid.strip().lower().removeprefix("0x"),self.parse_hex(pan,16),self.parse_hex(nwk,16))
+                    if source not in ("battery","mains"):
+                        raise ValueError("invalid power source")
+                    if key in self.names:
+                        self.power_sources[key].add(source)
+                except ValueError as exc:
+                    raise ValueError(f"{path}:{i}: {exc}") from exc
 
     def resolve(self, pan_id: int | None, nwk: int | None) -> dict:
         if nwk is None:
@@ -348,14 +370,16 @@ CREATE INDEX IF NOT EXISTS idx_packets_session_timestamp ON packets(session_id,t
 
 
 class StatsStore:
-    def __init__(self, db_path: Path, channel: int, pcap_path: Path | None, map_path: Path | None, resolver: DeviceResolver | None = None, *, recover_abandoned: bool = False):
+    def __init__(self, db_path: Path, channel: int, pcap_path: Path | None, map_path: Path | None, resolver: DeviceResolver | None = None, *, recover_abandoned: bool = False, retention_settings: dict | None = None):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(db_path))
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
             self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.db.executescript(SCHEMA)
         ensure_schema(self.db)
+        ensure_activity_schema(self.db)
         self.heartbeat_enabled = recover_abandoned
+        self.last_heartbeat = time.time()
         if "heartbeat_at" not in {row[1] for row in self.db.execute("PRAGMA table_info(capture_sessions)")}:
             self.db.execute("ALTER TABLE capture_sessions ADD COLUMN heartbeat_at REAL")
         self._ensure_column("src_mac16", "INTEGER")
@@ -379,9 +403,10 @@ class StatsStore:
                 COALESCE((SELECT MAX(timestamp) FROM packets WHERE session_id=capture_sessions.id), started_at))
                 WHERE ended_at IS NULL""")
         self.db.execute(
-            "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path,heartbeat_at) VALUES (?,?,?,?,?)",
+            "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path,heartbeat_at,retention_settings,activity_observed_since) VALUES (?,?,?,?,?,?,?)",
             (time.time(), channel, str(pcap_path) if pcap_path else None, str(map_path) if map_path else None,
-             time.time() if self.heartbeat_enabled else None),
+             time.time() if self.heartbeat_enabled else None,
+             json.dumps(retention_settings) if retention_settings is not None else None, self.last_heartbeat),
         )
         self.session_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
         # Freeze the device map for this capture. MAC relay names and addresses
@@ -396,6 +421,7 @@ class StatsStore:
              for (epid, pan, address), kinds in resolver.device_types.items()
              if resolver.networks_by_pan[pan] == {epid}
              for kind in sorted(kinds)))
+        initialize_inventory(self.db,self.session_id,resolver)
         self.db.commit()
         self.counters = Counter()
 
@@ -435,6 +461,7 @@ class StatsStore:
                 *(packet.get(column) for column in RETRY_COLUMNS),
             ),
         )
+        update_activity(self.db,self.session_id,packet,src,net)
         self.counters["packets"] += 1
         self.counters[f"source_{src['status']}"] += 1
         if packet["is_malformed"]:
@@ -448,7 +475,11 @@ class StatsStore:
 
     def flush(self) -> None:
         if self.heartbeat_enabled:
-            self.db.execute("UPDATE capture_sessions SET heartbeat_at=? WHERE id=?", (time.time(), self.session_id))
+            now=time.time()
+            if now-self.last_heartbeat>30 or now<self.last_heartbeat:
+                self.db.execute("UPDATE capture_sessions SET activity_observed_since=? WHERE id=?", (now,self.session_id))
+            self.db.execute("UPDATE capture_sessions SET heartbeat_at=? WHERE id=?", (now, self.session_id))
+            self.last_heartbeat=now
         self.db.commit()
 
     def snapshot(self) -> dict:

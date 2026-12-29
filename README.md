@@ -1,5 +1,232 @@
 # Zigbee Monitor — Live traffic and device message analysis
 
+## Storage overview, battery monitoring and device inactivity
+
+This release adds two live, read-only dashboard panels: **Storage &
+retention** and **Battery & device activity**. The API continues to use
+the same capture database and separate alert database. Docker Compose
+still mounts `data/` and `config/`; rebuild the existing containers and
+restart the capture supervisor to enable the new schema.
+
+### Storage overview
+
+The Storage & retention panel automatically refreshes every 15 seconds
+via `GET /api/storage`. It shows:
+
+- PCAP/PCAPNG file count and total file lengths in the monitored capture
+  directory, split into retention-managed and unmanaged files. Symlinks
+  and nested directories are not counted. Managed quota comparisons use
+  only the automatically generated, single-link PCAP files.
+- Capture SQLite file length, WAL, SHM and rollback-journal bytes, in-use
+  database pages and reusable page space, and auto-vacuum mode.
+- Separate alert SQLite database and its sidecars (not pruned by
+  capture retention).
+- Free/used/total space for each containing filesystem; locations on the
+  same filesystem are grouped so capacity is not double-counted.
+- Configured retention values and the actual startup policy saved by
+  the capture supervisor, including the effective PCAP recording switch
+  after `--no-pcap`. A changed config or command-line override can differ
+  from the last applied policy; the UI shows both when they differ.
+
+The panel reads file metadata, not PCAP payloads. File lengths are
+logical byte sizes, not necessarily physically allocated blocks on
+sparse/reflink/compressed filesystems. The filesystem readings represent
+available space to the API process, not absolute per-container quotas.
+Separate mounts need to be visible inside the API container.
+
+The default monitored PCAP directory is `captures/` alongside the API's
+capture database. If you use custom capture paths or a separate
+filesystem, pass the matching path (as visible to the API) explicitly:
+
+```bash
+python3 backend/api.py --database data/zigbee_monitor.sqlite3 \
+  --capture-dir /path/to/captures --retention-config config/retention.json
+```
+
+With a custom `--pcap-file` outside that directory, point the API at its
+parent if you want to measure that file; other unmanaged files there
+will also be counted. On Docker, adjust the API bind mount/command if
+your files are outside the existing `data/` volume. The panel does not
+change any settings, delete files or run vacuum. Restart capture after
+editing retention settings to apply them.
+
+### Battery measurement
+
+The capture supervisor extracts standard decoded ZCL Power Configuration
+cluster (0x0001) Read Attributes Response (0x01) and Report Attributes
+(0x0A) values. For standard attributes:
+
+| Attribute | Meaning | Conversion |
+| --- | --- | --- |
+| 0x0021 | BatteryPercentageRemaining | Raw 0–200 divided by 2, yielding 0–100% |
+| 0x0020 | BatteryVoltage | Raw 0–254 divided by 10, yielding volts |
+
+The 0xff sentinel and out-of-range percentage values are unknown, not
+zero. An explicit unknown replaces the previous value for that metric.
+The implementation uses cluster-specific TShark fields, not positions
+in flattened attribute-ID/data arrays, and skips conflicting repeated
+values, writes, configuration commands, explicitly invalid FCS and
+truncated frames. A battery reading is associated only with a uniquely
+resolved known NWK source (EPID/PAN/NWK), never a destination or a
+different network's identically numbered address. It assumes standard
+ZCL attribute encoding, not manufacturer-specific reports.
+
+The relevant Wireshark fields are
+`zbee_zcl_general.power_config.attr.batt_percentage` and
+`zbee_zcl_general.power_config.attr.batt_voltage`. See the [Wireshark
+display filter reference](https://www.wireshark.org/docs/dfref/z/zbee_zcl_general.power_config.html)
+and the [Zigbee Cluster Library specification](https://csa-iot.org/wp-content/uploads/2019/12/07-5123-06-zigbee-cluster-library-specification.pdf), Power Configuration cluster.
+For verification with your own PCAP and Wireshark keys:
+
+```bash
+tshark -r capture.pcap -Y 'zbee_zcl_general.power_config.attr.batt_percentage || zbee_zcl_general.power_config.attr.batt_voltage' \
+  -T fields -e frame.time_epoch -e zbee_nwk.src \
+  -e zbee_zcl_general.power_config.attr.batt_percentage \
+  -e zbee_zcl_general.power_config.attr.batt_voltage
+```
+
+The example requires the configured network keys if the ZCL traffic is
+encrypted. Percentage and voltage are updated independently, with their
+own timestamps. No voltage-to-percentage estimate is made, because
+battery chemistry and device measurement behavior vary. A stale or missing
+percentage is not treated as a healthy battery or a low battery.
+
+Battery classification comes from exported power source metadata,
+observed standard battery reports, or a per-device configuration
+override. End devices are not automatically assumed to be battery-powered,
+and a mains-powered device with battery-backup reports is not classified
+as battery-powered unless explicitly overridden. Some devices report
+only voltage, very rarely transmit battery values, or use proprietary
+clusters. They can still be monitored for inactivity, but standard
+percentage alerts require a decoded valid percentage.
+
+### Exporter power source map
+
+Run the existing exporter command again with the same network backups
+and shepherd databases. It now generates `zigbee_devices.tsv.power.tsv`
+beside the original name and type maps. It contains EPID, PAN, NWK and
+`battery` or `mains` when an explicit shepherd.db `powerSource` is
+recognized; missing/conflicting data remains unknown. Copy all three maps
+to the configured capture location and restart capture. Existing name
+and type maps remain compatible, including the Lua plugin. The power
+sidecar is optional (automatic report-based battery detection still works).
+Coordinator names stay `Coordinator [Instance Name]`.
+
+### Inactivity and low battery alerts
+
+The new rules are in the same `config/alerts.json` as network-health
+rules. The configuration is reloaded automatically by the API.
+Keep the other existing alert keys and add the following object (or
+use the example file from the new version):
+
+```json
+{
+  "device_monitoring": {
+    "battery_low_pct": 20,
+    "battery_recovery_margin_pct": 5,
+    "battery_max_age_hours": 168,
+    "inactivity_hours": 24,
+    "inactivity_scope": "all",
+    "devices": {}
+  }
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| battery_low_pct | Raise when the latest valid, fresh percentage is at or below this value; null disables it. |
+| battery_recovery_margin_pct | Recover at threshold + margin (capped at 100%), e.g. 25% with 20% threshold and 5-point margin. |
+| battery_max_age_hours | Do not evaluate a percentage whose report is older than this (default 7 days). |
+| inactivity_hours | Alert after this many hours without captured source transmissions; null disables global inactivity. |
+| inactivity_scope | all = all uniquely resolved known devices; battery = battery devices; end_device = known end devices plus observed/declared battery devices. |
+| devices | Optional per-device overrides keyed by lower-case EPID:PAN:NWK as shown in the device panel. |
+
+The old `alerts.json` is accepted unchanged; the above defaults also
+apply when this section is absent. Master `enabled: false` disables the
+alert engine but not the device panel. Existing `window_seconds`,
+`raise_after`, `clear_after` and `recovery_ratio` settings still apply.
+Battery uses the low-going threshold and the separate recovery margin;
+inactivity uses the existing high-going rule/recovery ratio. The last
+reported percentage is evaluated across consecutive alert windows, not
+a requirement for separate repeated battery reports. Battery confidence
+ages independently of the transmission timestamp. The worst value of a
+low-battery incident is its minimum percentage, not its maximum.
+
+For example, override a sleepy sensor's timeout, explicitly mark another
+device as battery-powered, or exempt a button that might stay idle for
+days:
+
+```json
+"devices": {
+  "00124b0000000001:1a62:1111": {
+    "battery_low_pct": 15,
+    "inactivity_hours": 48
+  },
+  "00124b0000000001:1a62:2222": {
+    "battery_powered": true,
+    "inactivity_hours": 72
+  },
+  "00124b0000000001:1a62:3333": {
+    "inactivity_hours": null
+  }
+}
+```
+
+Replace the example identities with values displayed by the dashboard.
+Per-device inactivity settings override the global scope and timeout;
+null explicitly excludes a device. Since these identities use short
+addresses scoped to EPID/PAN, review overrides when a device rejoins or
+its address changes.
+
+Inactivity is **absence of captured source frames**, not proof of an
+offline device. MAC-only short-address polls/commands count as
+transmissions; packets addressed to a device do not. For routed frames,
+both the logical NWK origin and the actual known short MAC transmitter
+provide activity evidence, so a router forwarding traffic is not
+incorrectly marked inactive. Battery values are still attributed only
+to the logical NWK source. The capture
+must be running with a recent heartbeat, the network must have been
+observed on the capture channel, and continuous observation must cover
+the configured timeout. A known device that never transmits can be
+flagged once its own network has been observed for a full window.
+Heartbeat gaps over 30 seconds restart inactivity warmup. If the
+capture or network is unobserved, the UI shows missing coverage instead
+of a false inactivity alert. Sleeping devices can be healthy despite
+long gaps; adjust timeouts to their normal reporting behavior.
+
+The latest device state is bounded to the current session's known
+inventory in the capture DB (`device_activity`). It is updated in the
+same transaction as the packet, survives packet retention, and does not
+require PCAP files. This is a latest-value monitor, not a battery history
+chart. On a new capture session the inventory and observations reset;
+there is no automatic short-address matching across sessions. A restart
+therefore requires fresh battery reports and a new inactivity warmup.
+Old packets without this telemetry are not retroactively decoded.
+For persisted low-battery and inactivity incidents inspect the existing
+alert history. Existing capture-ended/changed/config-changed logic
+closes incidents administratively rather than falsely reporting recovery.
+If the health alert evaluation window has been pruned, packet-based
+health rules pause rather than invent evidence. Battery and inactivity
+rules can continue from their independently retained per-device state
+while capture remains live.
+
+Both alert metrics use the existing server incidents, browser
+notifications, logs and durable MQTT outbox:
+`battery_pct` (0–100%, lower is worse) and `inactivity_seconds`
+(seconds, higher is worse). Same MQTT topics and event schema as before;
+inspect `incident.metric`, `incident.scope_id`, `incident.threshold`,
+`incident.last_value` and `incident.last_measurement.observed_at`.
+For battery the last field is the last percentage report; for inactivity
+it is the last observed transmission (null if never observed).
+No new broker configuration is required. Recovery/closure events follow
+the existing delivery mechanism.
+
+The dashboard polls `GET /api/device-monitoring` every 5 seconds and shows
+all uniquely mapped known devices, including devices not seen transmitting.
+Use coordinator, search and status filters; low battery and inactivity
+counters show current evidence, while the incident panel includes
+debounce and recovery state.
+
 ## Storage retention and optional PCAP recording
 
 Packet statistics and raw PCAP recordings can now be managed independently.
@@ -143,8 +370,10 @@ retention notices and historical chart ranges are clamped to this
 boundary. The overview packet count is now **retained packets**, not
 the lifetime capture counter. A partially pruned timestamp is excluded
 from analysis to avoid suggesting the missing frames were not transmitted.
-If an alert window crosses a pruned boundary, the monitor pauses
-evaluation rather than interpreting missing evidence as recovery.
+If a packet-based alert window crosses a pruned boundary, the monitor
+pauses those rules rather than interpreting missing evidence as
+recovery. Latest-state battery and inactivity rules can still evaluate
+if their independent capture evidence is available.
 
 New capture databases use SQLite incremental auto-vacuum. Periodic
 maintenance reclaims free pages in small steps and checkpoints/truncates
@@ -274,6 +503,29 @@ rules and Alert history for finished incidents; optional browser
 notifications are separate from MQTT. Edit `config/alerts.json` for
 monitor rules, not the visualization's health filters. Insufficient
 or pruned evidence never proves recovery.
+
+### 2a. Storage and retention
+
+![Storage and retention](docs/screenshots/17-storage-retention.png)
+
+Inspect capture files, SQLite's actual file lengths including WAL and
+reusable space, alert database size, free filesystem capacity and
+retention settings. The usage bars compare managed file lengths and
+in-use database pages to policy targets. The configured and applied
+policies are distinct when a restart or CLI override is involved. Storage
+statistics in this example use the disposable demo filesystem.
+
+### 2b. Battery and device activity
+
+![Battery and device activity](docs/screenshots/18-battery-device-activity.png)
+
+The summary cards distinguish known devices, battery classification,
+fresh low battery readings and confirmed inactivity coverage. Filter by
+coordinator, battery/inactivity status or search. Each device row
+displays the latest reported or unknown percentage, report time, measured
+voltage, last source transmission, timeout and coverage state. Use
+Device history to investigate radio activity. Actual raised/recovered
+incidents, including battery and inactivity, appear in Automatic alerts.
 
 ### 3. Network health overview
 
