@@ -288,21 +288,30 @@ def main():
                     if not ieee or not 0 <= nwk <= 0xFFFF:
                         continue
                     assigned = object_names.get((instance, ieee))
-                    if nwk == 0x0000:
-                        name = "Coordinator"
+                    named_count += bool(assigned)
+                    # NWK 0x0000 is the coordinator, independent of missing or
+                    # conflicting model/friendlyName/type fields. Use the actual
+                    # instance when --instance was given; otherwise the label.
+                    role = re.sub(r"[ _-]", "", str(device.get("type", "")).lower())
+                    if nwk == 0:
+                        display_name = f"Coordinator [{clean_name(instances.get(source, source))}]"
+                        role = "coordinator"
                     else:
                         name = get_device_name(device, ieee_raw, ieee, assigned, include_model=bool(args.objects))
-                    named_count += bool(assigned)
-                    display_name = f"{name} [{source}]"
-                    devices[(epid, pan_id, nwk)].append(display_name)
-                    # zigbee-herdsman persists the explicit logical type.
-                    role = re.sub(r"[ _-]", "", str(device.get("type", "")).lower())
+                        display_name = f"{name} [{source}]"
+                    entries = devices[(epid, pan_id, nwk)]
+                    if display_name not in entries:
+                        entries.append(display_name)
                     if role in ("coordinator", "router", "enddevice"):
                         device_types[(epid, pan_id, nwk)].add("end_device" if role == "enddevice" else role)
                     source_count += 1
                     total_devices += 1
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                     continue
+        coordinator_name = f"Coordinator [{clean_name(instances.get(source, source))}]"
+        if coordinator_name not in devices[(epid, pan_id, 0)]:
+            devices[(epid, pan_id, 0)].append(coordinator_name)
+        device_types[(epid, pan_id, 0)].add("coordinator")
         print(f"  Found {source_count} devices")
         if args.objects:
             print(f"  Matched {named_count}/{source_count} ioBroker object names ({instance})")

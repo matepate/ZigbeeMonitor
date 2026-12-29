@@ -18,3 +18,5 @@ config/mqtt.json
 config/mqtt-password*
 *.capture.lock
 backups/
+# Optional local demo screenshot artifacts other than checked-in documentation.
+docs/demo-data/

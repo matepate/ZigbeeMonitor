@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
+    from .retention import ensure_schema
     from .message_types import MESSAGE_COLUMNS, classify_message
     from .topology_metadata import extract_topology
     from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
+    from retention import ensure_schema
     from message_types import MESSAGE_COLUMNS, classify_message
     from topology_metadata import extract_topology
     from retry_metadata import RETRY_COLUMNS, extract_retry_metadata
@@ -346,10 +348,13 @@ CREATE INDEX IF NOT EXISTS idx_packets_session_timestamp ON packets(session_id,t
 
 
 class StatsStore:
-    def __init__(self, db_path: Path, channel: int, pcap_path: Path, map_path: Path | None, resolver: DeviceResolver | None = None, *, recover_abandoned: bool = False):
+    def __init__(self, db_path: Path, channel: int, pcap_path: Path | None, map_path: Path | None, resolver: DeviceResolver | None = None, *, recover_abandoned: bool = False):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(db_path))
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
+            self.db.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.db.executescript(SCHEMA)
+        ensure_schema(self.db)
         self.heartbeat_enabled = recover_abandoned
         if "heartbeat_at" not in {row[1] for row in self.db.execute("PRAGMA table_info(capture_sessions)")}:
             self.db.execute("ALTER TABLE capture_sessions ADD COLUMN heartbeat_at REAL")
@@ -375,7 +380,7 @@ class StatsStore:
                 WHERE ended_at IS NULL""")
         self.db.execute(
             "INSERT INTO capture_sessions(started_at,channel,pcap_path,device_map_path,heartbeat_at) VALUES (?,?,?,?,?)",
-            (time.time(), channel, str(pcap_path), str(map_path) if map_path else None,
+            (time.time(), channel, str(pcap_path) if pcap_path else None, str(map_path) if map_path else None,
              time.time() if self.heartbeat_enabled else None),
         )
         self.session_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -407,12 +412,14 @@ class StatsStore:
         epid = net.get("epid") or src.get("epid") or dst.get("epid")
         self.db.execute(
             f"""INSERT INTO packets (
-              session_id,timestamp,frame_number,channel,pan_id,epid,frame_length,protocols,
+              id,session_id,timestamp,frame_number,channel,pan_id,epid,frame_length,protocols,
               nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
               src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
               lqi,rssi,fcs_status,coordinator_name,has_expert_info,is_truncated,is_malformed,
               src_pan_id,dst_pan_id,topology_metadata,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)}
-            ) VALUES ({",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
+            ) VALUES (MAX(COALESCE((SELECT MAX(id) FROM packets),0),
+                  COALESCE((SELECT value FROM capture_retention_meta WHERE key='packet_highwater'),0))+1,
+                  {",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactECharts from "echarts-for-react";
 
-type Session={id:number;started_at:number;ended_at:number|null;channel:number};
+type Session={id:number;started_at:number;ended_at:number|null;channel:number;retained_from?:number|null};
 type Device={device_key:string;name:string;pan_id:number;epid:string;address:number};
 type Peer={address:number;device_key:string;name:string;incoming_frames:number;outgoing_frames:number;cost_reports:number;neighbor_lqi_reports:number;last_seen:number|null};
 type Point={timestamp:number;incoming_frames:number;outgoing_frames:number;incoming_sniffer_lqi:number|null;outgoing_sniffer_lqi:number|null;incoming_sniffer_samples:number;outgoing_sniffer_samples:number;incoming_cost:number|null;outgoing_cost:number|null;incoming_neighbor_lqi:number|null;outgoing_neighbor_lqi:number|null;incoming_cost_source:string|null;outgoing_cost_source:string|null;cost_reports:number;neighbor_lqi_reports:number};
@@ -17,7 +17,7 @@ const colors=["#54c6a5","#77a9ea","#d8ae68","#b59ce6","#ef9695","#7cc4ce","#c2cb
 const fmt=(n:number)=>n.toLocaleString();
 const hex=(n:number)=>"0x"+n.toString(16).padStart(4,"0").toUpperCase();
 const date=(v:number)=>new Date(v*1000).toLocaleString();
-const sessionName=(s:Session)=>`#${s.id} · ${date(s.started_at)} · ch ${s.channel}${s.ended_at==null?" · live":""}`;
+const sessionName=(s:Session)=>`#${s.id} · ${date(s.started_at)} · ch ${s.channel}${s.ended_at==null?" · live":""}${s.retained_from!=null?" · pruned":""}`;
 const optionLabel=(d:Device)=>`${d.name} · PAN ${hex(d.pan_id)} · ${hex(d.address)} · ${d.epid}`;
 const pointMap=(data:History|null,a:number|undefined)=>new Map((data?.series.find(s=>s.address===a)?.points||[]).map(p=>[p.timestamp,p]));
 const labelStyle={color:"#91a4b7",hideOverlap:true};
@@ -189,7 +189,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
     </div>
     {(catalogError||error)&&<div className="alert" role="status">{catalogError||error}{data?" · Showing last successful update.":""}</div>}
     {!device?<div className="empty">Select a resolved device to view its history.</div>:!data?<div className="empty">{error?"Device history unavailable.":"Loading device history…"}</div>:<>
-      <div className="history-heading"><h3>{data.device_name}</h3><span>PAN {hex(data.pan_id)} · {hex(data.address)} · {date(data.window_start)} – {date(data.window_end)} · {data.bucket_seconds}s buckets</span></div>
+      {data.session?.retained_from!=null&&<div className="graph-limit-note">Earlier packet evidence was pruned; history starts no earlier than {date(data.session.retained_from)}.</div>}<div className="history-heading"><h3>{data.device_name}</h3><span>PAN {hex(data.pan_id)} · {hex(data.address)} · {date(data.window_start)} – {date(data.window_end)} · {data.bucket_seconds}s buckets</span></div>
       <div className="communication-summary history-summary">
         <div><span>Observed radio frames</span><strong>{fmt(data.observed_frames)}</strong><small>Addressed MAC hops</small></div>
         <div><span>Physical / reported peers</span><strong>{fmt(data.peers.length)}</strong><small>In the selected window</small></div>

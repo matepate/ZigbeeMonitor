@@ -18,7 +18,7 @@ const value=(v:number|null|undefined,m:Metric)=>v==null?"—":fmt(v)+(m.endsWith
 const scopeLabel:Record<Scope,string>={channel:"Channel",network:"Coordinator",device:"Device"};
 const metricLabels:Record<Metric,string>={airtime_pct:"Channel airtime",retry_pct:"MAC repeat rate",hop_changes:"Observed hop changes",advertised_changes:"Advertised path changes"};
 const reasons:Record<string,string>={threshold_cleared:"Recovery threshold met",configuration_changed:"Rules changed",disabled:"Monitoring disabled",capture_changed:"Capture changed",capture_ended:"Capture ended"};
-const statusLabels:Record<string,string>={starting:"Starting",monitoring:"Monitoring",warming_up:"Waiting for a complete window",waiting_for_capture:"Waiting for capture",capture_ended:"Capture ended",disabled:"Disabled",error:"Paused · error"};
+const statusLabels:Record<string,string>={starting:"Starting",monitoring:"Monitoring",warming_up:"Waiting for a complete window",waiting_for_capture:"Waiting for capture",capture_ended:"Capture ended",capture_stale:"Capture heartbeat stale",capture_retention_gap:"Alert window pruned",disabled:"Disabled",error:"Paused · error"};
 const ruleLabels:Record<string,string>={channel_airtime_pct:"Channel airtime",network_retry_pct:"Coordinator MAC repeat rate",device_retry_pct:"Device MAC repeat rate",network_hop_changes:"Coordinator hop changes",device_hop_changes:"Device hop changes",network_advertised_changes:"Coordinator advertised path changes",device_advertised_changes:"Device advertised path changes"};
 
 function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){

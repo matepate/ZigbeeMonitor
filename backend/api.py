@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 if __package__:
+    from .retention import retained_column, retained_start
     from .message_types import MESSAGE_COLUMNS
     from .communication import communication_graph
     from .topology import topology_graph
@@ -34,6 +35,7 @@ if __package__:
     from .mqtt_alerts import MQTTPublisher
     from .retry_metadata import RETRY_COLUMNS
 else:
+    from retention import retained_column, retained_start
     from message_types import MESSAGE_COLUMNS
     from communication import communication_graph
     from topology import topology_graph
@@ -82,7 +84,7 @@ class DashboardRepository:
             cols = {row[1] for row in db.execute("PRAGMA table_info(capture_sessions)")}
             heartbeat = "heartbeat_at" if "heartbeat_at" in cols else "NULL AS heartbeat_at"
             return rowdict(db.execute(
-                f"""SELECT id,started_at,ended_at,channel,pcap_path,device_map_path,{heartbeat}
+                f"""SELECT id,started_at,ended_at,channel,pcap_path,device_map_path,{heartbeat},{retained_column(db)}
                     FROM capture_sessions ORDER BY id DESC LIMIT 1"""
             ).fetchone())
 
@@ -182,7 +184,7 @@ class DashboardRepository:
         """
         session = self.latest_session()
         end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
-        session_start = float(session["started_at"]) if session else end
+        session_start = retained_start(session) if session else end
         start = max(session_start, end - window_seconds) if window_seconds else session_start
         start = min(start, end)
         duration = max(end - start, 0.001)
@@ -260,9 +262,9 @@ class DashboardRepository:
         # decay to zero after capture stops. One scan is one read snapshot.
         with closing(open_db(self.db_path)) as db:
             db.execute("BEGIN")
-            session = db.execute("SELECT id,started_at,ended_at FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            session = db.execute(f"SELECT id,started_at,ended_at,{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
             end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
-            session_start = float(session["started_at"]) if session else end
+            session_start = retained_start(session) if session else end
             start = min(end, max(session_start, end-window_seconds) if window_seconds else session_start)
             result = communication_graph(db, session["id"] if session else -1, start, end,
                 network_id=network_id, focus=focus, message_type=message_type,
@@ -276,9 +278,9 @@ class DashboardRepository:
                  quality_mode: str = "auto", quality_band: str = "all", per_network: bool = False) -> dict:
         with closing(open_db(self.db_path)) as db:
             db.execute("BEGIN")
-            session = db.execute("SELECT id,started_at,ended_at FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            session = db.execute(f"SELECT id,started_at,ended_at,{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
             end = float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
-            session_start = float(session["started_at"]) if session else end
+            session_start = retained_start(session) if session else end
             start = min(end, max(session_start, end-window_seconds) if window_seconds else session_start)
             result = topology_graph(db, session["id"] if session else -1, start, end,
                 network_id=network_id, focus=focus, evidence=evidence, max_links=max_links,
@@ -288,14 +290,15 @@ class DashboardRepository:
                     "window_start": start, "window_end": end, **result}
 
     def history_sessions(self, limit: int = 100) -> list[dict]:
-        return self._query("SELECT id,started_at,ended_at,channel FROM capture_sessions ORDER BY id DESC LIMIT ?",(limit,))
+        with closing(open_db(self.db_path)) as db:
+            return [dict(r) for r in db.execute(f"SELECT id,started_at,ended_at,channel,{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT ?",(limit,))]
 
     @staticmethod
     def _history_session(db, session_id):
         if session_id is None:
-            row=db.execute("SELECT id,started_at,ended_at,channel FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+            row=db.execute(f"SELECT id,started_at,ended_at,channel,{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
         else:
-            row=db.execute("SELECT id,started_at,ended_at,channel FROM capture_sessions WHERE id=?",(session_id,)).fetchone()
+            row=db.execute(f"SELECT id,started_at,ended_at,channel,{retained_column(db)} FROM capture_sessions WHERE id=?",(session_id,)).fetchone()
         if row is None:
             if session_id is not None:
                 raise HTTPException(404,"Capture session not found")
@@ -319,7 +322,7 @@ class DashboardRepository:
             db.execute("BEGIN")
             session=self._history_session(db,session_id)
             end=float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
-            begin=float(session["started_at"]) if session else end
+            begin=retained_start(session) if session else end
             start=min(end,max(begin,end-window_seconds) if window_seconds else begin)
             result=device_history(db,session["id"] if session else -1,start,end,device_key,
                                   peer_address=peer_address,max_peers=max_peers)
@@ -346,7 +349,7 @@ class DashboardRepository:
             db.execute("BEGIN")
             session=self._history_session(db,session_id)
             end=float(session["ended_at"] if session and session["ended_at"] is not None else time.time())
-            begin=float(session["started_at"]) if session else end
+            begin=retained_start(session) if session else end
             start=min(end,max(begin,end-window_seconds) if window_seconds else begin)
             result=network_health(db,session["id"] if session else -1,start,end,quality_mode=quality_mode,
                                   change_threshold=change_threshold,retry_threshold_pct=retry_threshold_pct,
@@ -371,12 +374,16 @@ class DashboardRepository:
                         "total_utilization_pct": 0.0, "networks": [], "devices": []}
             session_id = session["id"]
         now = time.time()
+        start = now-window_seconds
+        if session and session["id"]==session_id and session["retained_from"] is not None:
+            start=min(now,max(start,session["retained_from"]))
+        duration_seconds=now-start
         rows = self._query(
             """SELECT timestamp,pan_id,epid,frame_length,src_device_key,src_name,src_status
                FROM packets WHERE session_id=? AND timestamp>=? AND timestamp<=?
                  AND frame_length IS NOT NULL AND frame_length>0
                ORDER BY timestamp""",
-            (session_id, now - window_seconds, now),
+            (session_id, start, now),
         )
         network_totals: dict[tuple, dict] = {}
         device_totals: dict[str, dict] = {}
@@ -401,7 +408,7 @@ class DashboardRepository:
 
         def finalize(item: dict) -> dict:
             item["airtime_ms"] = round(item["airtime_ms"], 3)
-            item["utilization_pct"] = round(item["airtime_ms"] / (window_seconds * 1000) * 100, 4)
+            item["utilization_pct"] = round(item["airtime_ms"] / (duration_seconds * 1000) * 100, 4) if duration_seconds>0 else None
             return item
 
         networks = [finalize(x) for x in network_totals.values()]
@@ -411,8 +418,9 @@ class DashboardRepository:
         return {
             "window_seconds": window_seconds,
             "window_end": now,
+            "effective_window_seconds": round(duration_seconds,3),
             "total_airtime_ms": round(total_ms, 3),
-            "total_utilization_pct": round(total_ms / (window_seconds * 1000) * 100, 4),
+            "total_utilization_pct": round(total_ms / (duration_seconds * 1000) * 100, 4) if duration_seconds>0 else None,
             "sampled_packets": len(rows),
             "networks": networks,
             "devices": devices,

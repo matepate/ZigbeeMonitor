@@ -113,9 +113,10 @@ export default function App() {
     <header className="topbar"><div><div className="eyebrow">IEEE 802.15.4 · ZIGBEE</div><h1>Zigbee Monitor</h1><p>Live radio traffic and network health</p></div>
       <div className="connection"><span className={`dot ${connected ? "on" : ""}`}/><span>{connected ? "LIVE STREAM" : "RECONNECTING"}</span><small>API: {status.capture || "unknown"}</small></div>
     </header>
+    {status.session?.retained_from != null && <div className="alert">Packet history was pruned by retention. Available evidence starts {new Date(Number(status.session.retained_from)*1000).toLocaleString()}. Counts reflect retained packets.</div>}
     {apiError && <div className="alert">API connection issue: {apiError}. Check that the FastAPI service is running.</div>}
     <section className="metrics">
-      <Metric label="Packets captured" value={fmt(status.packet_count ?? 0)} sub={`Last packet ${time(status.last_packet_at)}`}/>
+      <Metric label="Packets retained" value={fmt(status.packet_count ?? 0)} sub={`Last packet ${time(status.last_packet_at)}`}/>
       <Metric label="Networks seen" value={networks.length} sub="PAN ID / EPID groups"/>
       <Metric label="Devices resolved" value={devices.length} sub="Cross-layer device identities"/>
       <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
@@ -133,7 +134,7 @@ export default function App() {
     </section>
     <Panel title="Channel airtime" note="Estimated rolling 60-second channel utilization · source frames counted once">
         <div className="airtime-summary">
-          <div><span>Total observed airtime</span><strong>{fmt(airtime.total_utilization_pct ?? 0)}%</strong><small>{fmt(airtime.total_airtime_ms ?? 0)} ms in the last {fmt(airtime.window_seconds ?? 60)} s</small></div>
+          <div><span>Total observed airtime</span><strong>{airtime.total_utilization_pct == null ? "—" : fmt(airtime.total_utilization_pct)+"%"}</strong><small>{fmt(airtime.total_airtime_ms ?? 0)} ms in the last {fmt(airtime.effective_window_seconds ?? airtime.window_seconds ?? 60)} s</small></div>
           <div><span>Frames in window</span><strong>{fmt(airtime.sampled_packets ?? 0)}</strong><small>Frames with a decoded length</small></div>
         </div>
         <div className="grid-two airtime-tables">

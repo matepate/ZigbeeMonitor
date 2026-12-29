@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import HealthTrend, { type Timeline } from "./HealthTrend";
 
-type Session={id:number;started_at:number;ended_at:number|null;channel:number};
+type Session={id:number;started_at:number;ended_at:number|null;channel:number;retained_from?:number|null};
 type Flag="poor_link"|"frequent_routes"|"retransmissions";
 type QualityMode="auto"|"cost"|"neighbor_lqi";
 type Quality={metric:"cost"|"neighbor_lqi";value:number;band:"good"|"moderate"|"poor";partial:boolean;peer_name:string;peer_address:number;peer_key:string;last_reported:number|null};
@@ -27,7 +27,7 @@ const date=(t:number)=>new Date(t*1000).toLocaleString();
 const typeName=(s:string)=>s==="end_device"?"End device":s==="coordinator"?"Coordinator":s==="router"?"Router":"Unknown type";
 const flagTitle:Record<Flag,string>={poor_link:"Poor link",frequent_routes:"Route changes",retransmissions:"MAC repeats"};
 const qName=(q:Quality)=>q.metric==="cost"?"Cost":"LQI";
-const sessionName=(s:Session)=>`#${s.id} · ${date(s.started_at)} · ch ${s.channel}${s.ended_at==null?" · live":""}`;
+const sessionName=(s:Session)=>`#${s.id} · ${date(s.started_at)} · ch ${s.channel}${s.ended_at==null?" · live":""}${s.retained_from!=null?" · pruned":""}`;
 const compare=(s:Sort,a:Device,b:Device)=>{
   const changes=(d:Device)=>Math.max(d.hop_changes,d.advertised_changes);
   if(s==="quality")return b.poor_links-a.poor_links||b.quality_links-a.quality_links;
@@ -115,7 +115,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
     </details>
     {(error||catalogError)&&<div className="alert" role="status">{error||catalogError}{data?" · Showing last successful update.":""}</div>}
     {!data?<div className="empty">{error?"Health overview unavailable.":"Loading network health…"}</div>:<>
-      <div className="health-window">{date(data.window_start)} – {date(data.window_end)} · {fmt(data.window_packets)} captured frames across networks · {session?"Selected session":"Latest session"}</div>
+      {data.session?.retained_from!=null&&<div className="graph-limit-note">Earlier packet evidence was pruned; this window begins no earlier than {date(data.session.retained_from)}.</div>}<div className="health-window">{date(data.window_start)} – {date(data.window_end)} · {fmt(data.window_packets)} captured frames across networks · {session?"Selected session":"Latest session"}</div>
       {stats?<div className="communication-summary health-summary">
         <button aria-pressed={filter==="flagged"} className={filter==="flagged"?"active":""} onClick={()=>setFilter(f=>f==="flagged"?"all":"flagged")}><span>Devices needing attention</span><strong className={stats.flagged_devices?"health-warn":""}>{fmt(stats.flagged_devices)} <small>/ {fmt(stats.devices)}</small></strong><small>{fmt(stats.limited_devices)} with partial evidence</small></button>
         <button aria-pressed={filter==="poor_link"} className={filter==="poor_link"?"active":""} onClick={()=>setFilter(f=>f==="poor_link"?"all":"poor_link")}><span>Devices with poor links</span><strong className={stats.poor_devices?"health-poor":""}>{fmt(stats.poor_devices)}</strong><small>{fmt(stats.quality_covered_devices)} devices measured</small></button>

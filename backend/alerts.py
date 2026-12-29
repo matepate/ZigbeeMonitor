@@ -13,8 +13,10 @@ import time
 import uuid
 
 if __package__:
+    from .retention import retained_column, retained_start
     from .network_health import network_health
 else:
+    from retention import retained_column, retained_start
     from network_health import network_health
 
 LOG = logging.getLogger("uvicorn.error")
@@ -81,7 +83,7 @@ def capture_snapshot(db_path, cfg, now):
         db.execute("BEGIN")
         cols={r[1] for r in db.execute("PRAGMA table_info(capture_sessions)")}
         hb="heartbeat_at" if "heartbeat_at" in cols else "NULL AS heartbeat_at"
-        row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+        row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb},{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
         if not row:
             return {"status":"waiting_for_capture","session":None}
         session=dict(row)
@@ -94,7 +96,9 @@ def capture_snapshot(db_path, cfg, now):
         start=end-step
         if start<session["started_at"]:
             return {"status":"warming_up","session":session,"window_end":end}
-        before=max(session["started_at"],start-step)
+        if start<retained_start(session):
+            return {"status":"capture_retention_gap","session":session,"window_end":end}
+        before=max(retained_start(session),start-step)
         # Exclude exact end from this window, so counts cannot recur next time.
         result=network_health(db,session["id"],before,math.nextafter(float(end),-math.inf),
             include_timeline=True,timeline_bin_seconds=step,timeline_all_devices=True,
@@ -219,13 +223,13 @@ class AlertStore:
                     state.pop(field,None)
             state.update(config=cfg,session_key=session_key,session=session,status=snapshot["status"],
                          checked_at=now,config_error=None)
-            if snapshot["status"]=="capture_stale":
+            if snapshot["status"] in ("capture_stale","capture_retention_gap"):
                 for rule in state["rules"].values():
                     rule.update(high=0,low=0)
                     if rule.get("active_id"):
                         a=self._incident(db,rule["active_id"])
                         a.update(evidence_available=False,last_checked_at=now,
-                                 unavailable_reason="Capture heartbeat is stale")
+                                 unavailable_reason="Capture heartbeat is stale" if snapshot["status"]=="capture_stale" else "Alert window was pruned by retention")
                         self._write_incident(db,rule["active_id"],a)
             if snapshot["status"]=="monitoring" and cfg["enabled"]:
                 end=snapshot["window_end"]
@@ -353,9 +357,9 @@ class AlertMonitor:
             with closing(sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro",uri=True,timeout=2)) as db:
                 cols={r[1] for r in db.execute("PRAGMA table_info(capture_sessions)")}
                 hb="heartbeat_at" if "heartbeat_at" in cols else "NULL AS heartbeat_at"
-                row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
+                row=db.execute(f"SELECT id,started_at,ended_at,channel,{hb},{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT 1").fetchone()
             if row:
-                row=(*row[:4], row[4] is not None and now-row[4]>30)
+                row=(*row[:4], row[4] is not None and now-row[4]>30, row[5])
             end=math.floor((now-cfg["settle_seconds"])/cfg["window_seconds"])*cfg["window_seconds"]
             token=(row,end,json.dumps(cfg,sort_keys=True))
             if token==self._last_scan and not self.store.error:

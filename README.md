@@ -1,5 +1,471 @@
 # Zigbee Monitor — Live traffic and device message analysis
 
+## Storage retention and optional PCAP recording
+
+Packet statistics and raw PCAP recordings can now be managed independently.
+The capture supervisor owns retention, so it works with both bare-metal
+capture and the optional Docker capture service. The API remains read-only
+for capture data; the separate alert database and MQTT outbox are never
+pruned by this policy.
+
+### Enable and configure retention
+
+**Automatic deletion is disabled by default on upgrade.** Before enabling
+the policy on an existing installation, back up your databases and any
+recordings you want to keep. Edit `config/retention.json` and set
+`"enabled": true`. The shipped example values are:
+
+```json
+{
+  "enabled": true,
+  "check_interval_seconds": 30,
+  "minimum_free_mib": 256,
+  "pcap": {
+    "enabled": true,
+    "max_age_days": 7,
+    "max_total_mib": 2048,
+    "rotate_mib": 64,
+    "rotate_minutes": 60
+  },
+  "database": {
+    "max_age_days": 30,
+    "max_rows": 1000000,
+    "max_size_mib": 1024
+  }
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Master switch for automatic deletion, rotation and the free-space guard; false keeps all historical files and rows. |
+| `check_interval_seconds` | Check and apply retention at startup and then periodically (1–3600 s). |
+| `minimum_free_mib` | Minimum free filesystem space; stop capture with a diagnostic if reserve is breached; 0 disables the guard. Checked after cleanup and approximately every 2 seconds. |
+| `pcap.enabled` | Independently enable/disable creation of PCAP files, even when retention is disabled. |
+| `pcap.max_age_days` | Delete closed generated PCAP files older than this age (file modification time). |
+| `pcap.max_total_mib` | Oldest-first quota across monitor-generated PCAP files in the configured capture directory. |
+| `pcap.rotate_mib` | Start a new PCAP before the next record would exceed the segment size. |
+| `pcap.rotate_minutes` | Start a new segment on the next received record after this age. |
+| `database.max_age_days` | Delete packet rows older than this age based on decoded packet timestamp, across all sessions. |
+| `database.max_rows` | Maximum retained packet rows across all sessions, pruning oldest first. |
+| `database.max_size_mib` | Soft target for actual SQLite in-use pages (including indexes); prune oldest packet rows in batches to approach the budget. |
+
+All sizes are binary MiB (1,048,576 bytes). An individual age, size, row
+or rotation limit of zero disables that limit. The strictest enabled
+retention criterion wins. For the PCAP byte quota, configure a positive
+rotation size not exceeding the quota. Choose a database history window
+larger than your longest alert and analysis windows, and allow for bursts,
+WAL and other files. The policy is read at capture startup; restart
+capture to apply edits.
+
+```bash
+# Host capture, with the project config by default:
+python3 backend/capture.py --channel 11
+# A different policy file:
+python3 backend/capture.py --channel 11 --retention-config /path/to/retention.json
+```
+
+Host systemd and the optional Docker capture use the same mounted config
+file automatically. Restart the host capture service (or the capture
+container when using the overlay):
+
+```bash
+sudo systemctl restart zigbee-capture.service
+# OR for the optional container:
+docker compose -f compose.yml -f compose.capture.yml restart capture
+```
+
+### Disable PCAP recording entirely
+
+Set `"pcap": {"enabled": false, ...}` in the configuration, keeping the
+other PCAP fields as desired. Alternatively use the command-line override:
+
+```bash
+python3 backend/capture.py --channel 11 --no-pcap
+```
+
+The whsniff stream still reaches TShark and all decoded packet statistics,
+device names, decryption, routing, dashboard, alerts and MQTT continue to
+work. No raw file is opened, and the session's database `pcap_path` is NULL.
+This option is independent of the master retention switch. If retention
+is enabled, old managed PCAPs are still cleaned according to the policy;
+disabling recording by itself does **not** delete existing PCAPs.
+With recording disabled, later Wireshark replay of that traffic is not
+possible.
+
+### How PCAP retention works
+
+Each rotation segment is an independently readable classic PCAP file
+with a copy of the global header and complete packet records. Rotation
+does not interrupt the decoding stream, start a new database session or
+change the packet IDs. Generated files have these names:
+
+```text
+zigbee_20261229_120000_123456_ch11.pcap
+zigbee_20261229_120000_123456_ch11.part000001.pcap
+zigbee_20261229_120000_123456_ch11.part000002.pcap
+```
+
+Retention only touches regular, single-link monitor-generated filename
+patterns (including the older filenames without microseconds) directly
+inside the configured `--output-dir`. It does not recurse, follow
+symbolic links, delete arbitrary .pcap files or remove the open segment.
+Use a dedicated directory for this monitor and move any recordings you
+want to archive out of it. One upgraded capture supervisor owns that
+directory through a lock. Stop any previous version before upgrading;
+it cannot honor the new lock. As before, only one capture source is
+supported.
+
+The quota is checked during maintenance and every rotation. A live
+segment can temporarily increase the total above the quota by up to
+approximately one segment between checks. Rotation checks file size
+and elapsed time when a record arrives (a quiet radio does not produce
+empty segments). It recognizes whsniff's classic PCAP stream, including
+little/big-endian and micro/nanosecond magic. Unsupported or corrupt
+record structures fail safely instead of writing invalid rotated files.
+An incomplete final packet record is not stored.
+
+With retention enabled use `--output-dir`, not `--pcap-file`; explicit
+PCAP paths are unmanaged and intentionally require retention disabled.
+The session stores the path of its initial segment; age/quota retention
+can delete that file while later parts remain. Historical packet
+analysis uses SQLite, not the existence of the initial PCAP file.
+
+### How SQLite retention works
+
+The capture writer deletes oldest packets in small committed batches
+across current and older sessions. It removes closed empty sessions
+whose history has been pruned (and their device name/type snapshots),
+while preserving the latest session. The last packet ID watermark is
+stored before pruning so IDs stay monotonic even if all rows are removed.
+The original session start is preserved; `retained_from` records the
+conservative earliest retained analysis boundary. The UI displays
+retention notices and historical chart ranges are clamped to this
+boundary. The overview packet count is now **retained packets**, not
+the lifetime capture counter. A partially pruned timestamp is excluded
+from analysis to avoid suggesting the missing frames were not transmitted.
+If an alert window crosses a pruned boundary, the monitor pauses
+evaluation rather than interpreting missing evidence as recovery.
+
+New capture databases use SQLite incremental auto-vacuum. Periodic
+maintenance reclaims free pages in small steps and checkpoints/truncates
+the WAL when readers permit it. A database made by an older release may
+have auto-vacuum disabled. Deleted rows free pages for reuse but do not
+immediately shrink the file. See the SQLite PRAGMA auto_vacuum
+documentation: https://www.sqlite.org/pragma.html#pragma_auto_vacuum
+
+For an existing database, perform a **one-time offline conversion** if
+you want allocated disk space reclaimed:
+
+1. Stop capture and the API, including systemd/Docker capture as relevant.
+2. Run `python3 scripts/backup.py` and keep the verified backup outside
+   the retention-managed directory. If already low on space, back up to
+   independent storage and free space there first.
+3. Ensure free temporary space of at least twice the current database
+   size. Run:
+
+```bash
+python3 scripts/maintain_storage.py --compact
+```
+
+This runs the configured retention (only if enabled), rebuilds the capture
+database with incremental vacuum enabled, and leaves WAL mode restored.
+Do not run it during a capture or while the API is reading the DB.
+For offline pruning without rebuilding, use:
+
+```bash
+python3 scripts/maintain_storage.py
+```
+
+This requires retention enabled and repeatedly works through the backlog,
+which is useful when initially enabling retention on a large DB.
+Use the same custom `--database`, `--output-dir`, and
+`--retention-config` options as the capture supervisor if needed.
+
+### Disk protection limits
+
+The limits are **operational retention targets, not a hard filesystem
+quota**. They are applied in batches; SQLite pages, indexes and WAL,
+ongoing reads, in-flight capture, old allocated free pages, alert
+history, optional JSONL, manually archived PCAPs and backups can cause
+physical usage to exceed the target. Existing database snapshots held by
+a long-running read can delay WAL reclamation. The free-space guard stops
+capture at the configured reserve if pruning cannot keep up. A Docker
+or systemd restart policy may retry while storage is full; address the
+storage problem instead of removing the guard. Other programs can still
+fill the filesystem independently.
+
+The separate `zigbee_monitor_alerts.sqlite3` stores alert history and
+durable MQTT outbox events and is deliberately untouched by capture
+retention. Optional `--events-file` JSONL is also not pruned: disable it
+in normal production or apply a separate offline rotation/archive plan.
+The guard checks the filesystem containing it while capture is running.
+Monitor free space, logs and alert outbox size separately. For a strict
+absolute disk cap, use a dedicated sized filesystem or OS quota in
+addition to the policy.
+
+```bash
+df -h data
+du -h data/zigbee_monitor.sqlite3* data/zigbee_monitor_alerts.sqlite3*
+du -sh data/captures
+```
+
+### Coordinator names from the exporter
+
+Coordinator addresses (NWK 0x0000) are now exported as exactly
+`Coordinator [Instance Name]`, regardless of friendlyName, model,
+manufacturer, custom name or ioBroker object name. The companion type
+map identifies them as `coordinator`. If the valid network backup
+supplies PAN/EPID but the shepherd.db has no coordinator row, the
+exporter adds the protocol-defined coordinator address 0x0000 with that
+label. Other device names retain the existing model/assigned-name logic.
+
+With a standard instance label:
+
+```bash
+python3 exporter/export_zigbee_epid.py \
+  --network zigbee.0 /path/to/shepherd.db /path/to/nvbackup.json \
+  --output data/zigbee_devices.tsv
+```
+
+The coordinator is `Coordinator [zigbee.0]`. For a custom network label
+(e.g. `Home`) use `--instance Home zigbee.0` to choose the real instance
+name for the coordinator and object-name lookup. If no mapping is
+provided, the network label is used. Add one `--network` per network,
+as before. To install into Wireshark also pass `--install`. Regenerate
+both TSV files (do not use `--types-only` for renaming) and restart
+capture. New sessions use the new names; existing packets and frozen
+historical session maps are intentionally not rewritten.
+
+
+## Dashboard guide — every panel
+
+These screenshots were captured from the **actual production React
+dashboard and FastAPI backend**, using a disposable synthetic Zigbee
+dataset with two example coordinators. They contain no live household
+packet data, credentials or network keys. Counts, timestamps, thresholds
+and names are illustrative; your own values will differ. The layout may
+adapt to browser width.
+
+### 1. Live summary and connection status
+
+![Live summary](docs/screenshots/01-live-summary.png)
+
+The header shows whether the WebSocket is connected and the API's
+capture status (running, stale, stopped, not started). A live WebSocket
+does not necessarily mean the radio is capturing. The four cards show
+the number of packets retained in the latest capture session, observed
+PAN/Extended PAN groups, cross-layer device identities and capture
+channel. Last packet time is distinct from the capture heartbeat; a
+quiet channel can have a healthy supervisor. If retention has pruned
+the session, the dashboard announces its earliest retained boundary.
+
+### 2. Automatic network alerts
+
+![Automatic network alerts](docs/screenshots/02-automatic-alerts.png)
+
+The API evaluates configured completed windows independently of any
+historical filters in the browser. Cards show active alerts, pending
+threshold breaches, monitor state and the last evaluation. MQTT delivery
+shows broker status, pending events and last publication when enabled.
+Filter incidents by scope, metric or device; inspect latest/threshold
+values, peaks, timestamps and evidence. Use Device history or Health
+trends to investigate. Expand Alert configuration to view active
+rules and Alert history for finished incidents; optional browser
+notifications are separate from MQTT. Edit `config/alerts.json` for
+monitor rules, not the visualization's health filters. Insufficient
+or pruned evidence never proves recovery.
+
+### 3. Network health overview
+
+![Network health overview](docs/screenshots/03-health-overview.png)
+
+Select a stored session, coordinator, time range and reported quality
+metric. The four clickable summary cards distinguish devices needing
+attention, poor reported links, excessive route changes and suspected
+MAC repeats. Coordinator cards aggregate marked devices (categories
+overlap). Threshold controls affect this analysis view only.
+Auto quality prefers reported neighbor LQI or link cost; missing data
+means limited evidence rather than good health.
+
+### 4. Network health over time
+
+![Network health over time](docs/screenshots/04-health-trends.png)
+
+This is the historical, aligned timeline inside Network health. Select
+coordinator comparison or individual devices, optionally a second
+device, and a time bucket size. The plots compare captured channel
+airtime, estimated retransmission rate, observed hop and advertised
+path changes, and proportion of poor measured links over time. Hover
+to see sample counts and drag the zoom range to investigate an interval.
+Hollow markers indicate incomplete/low-sample estimates; gaps mean no
+usable evidence. Routing changes count observations, not guaranteed
+route repairs.
+
+### 5. Airtime and health correlation
+
+![Airtime and health correlation](docs/screenshots/05-airtime-correlation.png)
+
+Compare channel utilization with repeat rates or route change rates
+using the same full time buckets. Choose total, other or attributed
+traffic; choose the health metric, high-airtime split and minimum
+route comparisons. The scatter plot shows one point per eligible
+bucket. The table shows Pearson r (-1 to +1), paired sample size and
+weighted rates below/above the split. N/A means insufficient or
+constant evidence. High correlation does not establish causality:
+repeated transmissions themselves contribute airtime, and traffic
+missed by the sniffer is not represented.
+
+### 6. Device diagnostics
+
+![Device diagnostics](docs/screenshots/06-device-diagnostics.png)
+
+Also inside Network health, this table lists each resolved device and
+coordinator, its type, evidence status, worst reported directional
+quality, hop/advertised path changes, estimated repeat percentage and
+sniffer-side LQI. Filter by attention category or search by name,
+address or coordinator; sort by the metric to investigate. Click
+History for the corresponding device and window. Reported neighbor
+LQI and sniffer LQI measure different things and must not be conflated.
+
+### 7. Packet activity
+
+![Packet activity](docs/screenshots/07-packet-activity.png)
+
+A short recent-packet histogram, based on packets returned to the
+browser via REST and the live WebSocket. The x-axis is capture time
+and bars show counts from the recent browser sample. This is a quick
+live view, not a complete historical packets-per-second graph. Use
+Network health over time for longer windows.
+
+### 8. Error and diagnostic counters
+
+![Error counters](docs/screenshots/08-error-counters.png)
+
+Malformed indicates dissector-flagged protocol errors; truncated means
+the captured bytes are shorter than the expected frame; expert info
+covers Wireshark notes/warnings and is not necessarily a failure.
+Incorrect FCS counts explicitly invalid IEEE 802.15.4 checksums. N/A
+for FCS means the sniffer/dissector has provided no usable FCS status;
+it does not mean zero errors. These counters cover retained packets in
+the latest session and do not measure capture-dropped frames.
+
+### 9. Channel airtime
+
+![Channel airtime](docs/screenshots/09-channel-airtime.png)
+
+Shows estimated rolling-channel utilization, milliseconds occupied
+and frames with a usable length. The two tables rank estimated usage
+by network (including foreign/unresolved traffic) and by source device.
+Each captured frame is counted once for its transmitter. The estimate
+uses the 250 kbit/s IEEE 802.15.4 physical rate plus six PHY bytes and
+does not measure unseen traffic, access contention or actual radio
+busy time. If retention shortens the requested window, the denominator
+uses the remaining retained time.
+
+### 10. Networks
+
+![Networks](docs/screenshots/10-networks.png)
+
+Network groups are scoped by PAN and Extended PAN identities, with the
+exported coordinator label when resolvable. Packet counts and last seen
+refer to the retained data in the current capture. Foreign and
+ambiguous identities are not silently assigned to your own coordinator.
+
+### 11. Most active devices
+
+![Most active devices](docs/screenshots/11-most-active-devices.png)
+
+Ranks cross-layer endpoint appearances (NWK where available, WPAN
+short-address fallback) and shows device names, network-scoped
+identities, layer coverage and status. Because both directions are
+counted, the sum is not a unique packet count. Selecting a name
+opens Device message details to examine the traffic.
+
+### 12. Zigbee routing topology
+
+![Routing topology](docs/screenshots/12-routing-topology.png)
+
+Shows observed physical MAC hops and reported neighbor evidence,
+separately or combined by coordinator. Select a network/focus device,
+evidence type, max links, device type and matching behavior, quality
+metric or quality band. Node shapes distinguish coordinator, router
+and end device; unknown/conflicting roles remain indicated. Link colors
+are interpreted against the displayed quality legend; observed and
+reported-only links have different styles. Click a link for directional
+cost/LQI, latest reports and source route evidence; zoom/pan the graph.
+The tables below list evidence, frames and source-route/Route Record
+paths. This is a passive view of observed/reported connectivity, not a
+complete authoritative dump of live router tables.
+
+### 13. Device link and routing history
+
+![Device link and routing history](docs/screenshots/13-device-history.png)
+
+Choose a capture session and device, then a time range. Cards summarize
+radio frames, physical/reported peers, observed hop changes and
+advertised path changes. Peer activity shows incoming/outgoing
+traffic; select a peer and direction for separate reported neighbor
+LQI, sniffer LQI and link-cost plots. The routing change chart and
+event timeline enumerate consecutive observed next/last-hop or
+advertised source-route transitions; the historical route-record
+table shows paths. Empty measurements are gaps, not zeros. This
+panel opens from diagnostics, alerts and device details.
+
+### 14. Device communication graph
+
+![Device communication graph](docs/screenshots/14-communication-graph.png)
+
+Directed arrows represent observed logical origin/destination
+exchanges, unlike the radio-hop routing topology. Edge labels show
+packet counts and principal message types. Filter by time range,
+network, focus device, message type, broadcast inclusion, minimum
+frames and maximum links. Select an arrow or connection row to inspect
+the direction, packet count and message breakdown. Bad-FCS frames and
+unassignable traffic are reported separately; the graph does not prove
+successful delivery.
+
+### 15. Device message details
+
+![Device message details](docs/screenshots/15-device-messages.png)
+
+Select a device, window and direction to see outgoing/incoming
+endpoint counts, analyzed coverage, estimated source airtime and
+message rate. Filter message types and clusters; cluster activity and
+security/decryption evidence distinguish decoded commands and secured
+frames without decoding claims unsupported by TShark. Click through
+to link and routing history. This panel depends on the decoded fields
+available for the capture; no raw payload or network key is shown.
+
+### 16. Recent packets
+
+![Recent packets](docs/screenshots/16-recent-packets.png)
+
+A newest-first live packet list. Search name, address, PAN/EPID,
+protocol or decoded message/cluster. Rows show timestamp, source and
+destination, message type, protocol, length, and resolution information.
+The buffer is intentionally bounded; use the raw PCAP (if enabled) in
+Wireshark or SQLite/history APIs for deeper analysis.
+
+#### Reproduce the screenshots
+
+The optional script `scripts/generate_dashboard_screenshots.py` creates
+a temporary synthetic capture database, serves the compiled dashboard
+on a loopback-only port via FastAPI and captures the real panels with
+Playwright. No project data or credentials are read. Install Playwright
+as a development-only dependency and build the frontend first:
+
+```bash
+(cd frontend && npm ci && npm run build)
+python3 -m pip install playwright
+python3 -m playwright install chromium
+python3 scripts/generate_dashboard_screenshots.py
+# Or --chromium /path/to/chromium
+```
+
+
+---
+
+
 ## Production deployment with Docker Compose
 
 This deployment packages the existing React dashboard, FastAPI/WebSocket
@@ -108,8 +574,9 @@ docker compose logs --tail=100 api web
   to the DB prevents another new-version supervisor from writing to the
   same DB. The lock file can remain on disk; do not unlink it while capture
   is running. It cannot protect against older versions that ignore the lock.
-- PCAP names now include microseconds. An existing explicit
-  `--pcap-file` is never overwritten. Decoded data is committed at least
+- PCAP names include microseconds. An existing explicit
+  `--pcap-file` is never overwritten. With retention enabled use managed
+  output filenames and automatic segment rotation instead. Decoded data is committed at least
   every two seconds under ordinary operating conditions, even with sparse
   traffic; a blocked/failing disk can cause a stale heartbeat.
 - Docker restarts processes that exit (`unless-stopped`); the JSON
@@ -293,8 +760,9 @@ SQLite main file alone or mix old WAL/SHM sidecars with a restored DB.
 Test restore on an isolated copy first. A restored MQTT outbox can
 republish historical events; consumers should deduplicate by event_id.
 
-No automatic packet/PCAP/alert deletion has been enabled: historical
-analysis and the MQTT outbox are retained deliberately. The existing
+Automatic packet/PCAP deletion remains off until you enable the policy described
+in **Storage retention and optional PCAP recording** above. Alert history and
+MQTT outbox data are retained deliberately. The existing
 database and PCAP recordings will grow with traffic; the optional JSONL
 file also grows continuously. Establish a disk-space alert and an archive
 schedule appropriate for your volume. For planned rotation, stop capture

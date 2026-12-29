@@ -115,7 +115,7 @@ class ObjectNameExporterTests(unittest.TestCase):
             self.assertNotIn("Deleted name",data)
             self.assertNotIn("Old name",data)
             self.assertNotIn("Wrong state",data)
-            self.assertEqual(len(Path(str(output)+".types.tsv").read_text().splitlines()),4)
+            self.assertEqual(len(Path(str(output)+".types.tsv").read_text().splitlines()),6)
 
     def test_json_export_localized_and_deleted_records(self):
         from exporter.iobroker_names import load_object_names

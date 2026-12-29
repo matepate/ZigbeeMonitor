@@ -28,9 +28,11 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
+    from .retention import load_policy, prune_pcaps, prune_database, PcapRecorder, check_free, page_usage, MIB
     from .analyzer import DeviceResolver, StatsStore, normalize_packet
     from .zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
 else:
+    from retention import load_policy, prune_pcaps, prune_database, PcapRecorder, check_free, page_usage, MIB
     from analyzer import DeviceResolver, StatsStore, normalize_packet
     from zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
 
@@ -143,19 +145,31 @@ def run(args: argparse.Namespace) -> int:
         raise RuntimeError("Zigbee channel must be between 11 and 26.")
     if args.stats_interval <= 0:
         raise RuntimeError("Statistics interval must be positive.")
-    with capture_lock(args.database):
-        return run_locked(args)
+    policy = load_policy(args.retention_config, required=args.retention_config != Path("config/retention.json"))
+    recording = policy["pcap"]["enabled"] and not args.no_pcap
+    if args.pcap_file and not recording:
+        raise ValueError("--pcap-file cannot be used when PCAP recording is disabled")
+    if args.pcap_file and policy["enabled"]:
+        raise ValueError("--pcap-file is unmanaged; use --output-dir for automatic rotation/retention")
+    with ExitStack() as locks:
+        locks.enter_context(capture_lock(args.database))
+        # One owner per managed capture directory, even with separate DBs.
+        managed_dir = (recording and not args.pcap_file) or (policy["enabled"] and args.output_dir.is_dir())
+        if managed_dir:
+            locks.enter_context(capture_lock(args.output_dir / ".pcap-retention"))
+        return run_locked(args, policy, recording, managed_dir)
 
 
-def run_locked(args: argparse.Namespace) -> int:
+def run_locked(args: argparse.Namespace, policy: dict, recording: bool, managed_dir: bool) -> int:
     tshark = check_program(args.tshark, "TShark")
     whsniff = check_program(args.whsniff, "whsniff")
     if not args.no_sudo and not args.sudo_noninteractive:
         authenticate_sudo()
 
     timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    pcap_path = args.pcap_file or (args.output_dir / f"zigbee_{timestamp}_ch{args.channel}.pcap")
-    pcap_path.parent.mkdir(parents=True, exist_ok=True)
+    pcap_path = (args.pcap_file or (args.output_dir / f"zigbee_{timestamp}_ch{args.channel}.pcap")) if recording else None
+    if pcap_path is not None:
+        pcap_path.parent.mkdir(parents=True, exist_ok=True)
     device_map = args.device_map if args.device_map.is_file() else None
     if not device_map:
         log(f"WARNING: Device map not found at {args.device_map}; device names will not be resolved.")
@@ -189,7 +203,13 @@ def run_locked(args: argparse.Namespace) -> int:
 
         # Refuse to overwrite any existing capture. Both captures and event
         # logs can contain private network information.
-        pcap = stack.enter_context(pcap_path.open("xb"))
+        pcap = PcapRecorder(pcap_path, policy["pcap"], log, rotate=policy["enabled"]) if pcap_path else None
+        if pcap:
+            stack.callback(pcap.close)
+        if policy["enabled"]:
+            log(f"Retention enabled (interval {policy['check_interval_seconds']} s; PCAP recording {'on' if recording else 'off'})")
+        else:
+            log("Automatic retention disabled; enable config/retention.json to enforce limits.")
         event_handle = None
         if args.events_file:
             args.events_file.parent.mkdir(parents=True, exist_ok=True)
@@ -204,25 +224,48 @@ def run_locked(args: argparse.Namespace) -> int:
         log("Starting capture pipeline:")
         log("  " + " ".join(whsniff_cmd))
         log("  " + " ".join(tshark_cmd))
-        log(f"Saving raw capture to: {pcap_path}")
-        sniffer = subprocess.Popen(whsniff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-        stack.callback(stop_process, sniffer)
-        dissector = subprocess.Popen(tshark_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, env=tshark_env)
-        stack.callback(stop_process, dissector)
+        log(f"Saving raw capture to: {pcap_path}" if pcap_path else "PCAP recording disabled; live TShark decoding continues.")
         store = StatsStore(args.database, args.channel, pcap_path, device_map, resolver,
                            recover_abandoned=True)
         stack.callback(store.close)
         log(f"SQLite statistics database: {args.database}")
 
+        def maintain_storage():
+            if not policy["enabled"]:
+                return
+            store.flush()
+            if pcap:
+                pcap.prune()
+            elif managed_dir:
+                n, size = prune_pcaps(args.output_dir, policy["pcap"])
+                if n:
+                    log(f"Retention: removed {n} closed PCAP(s), {size/MIB:.2f} MiB")
+            n, sessions = prune_database(store.db, policy["database"])
+            if n or sessions:
+                used, physical, _ = page_usage(store.db)
+                log(f"Retention: removed {n} packet(s), {sessions} empty session(s); DB {used/MIB:.1f} MiB in use, {physical/MIB:.1f} MiB allocated.")
+            paths=[args.database.parent]
+            if pcap_path:
+                paths.append(pcap_path.parent)
+            if args.events_file:
+                paths.append(args.events_file.parent)
+            check_free(paths, policy["minimum_free_mib"])
+
+        maintain_storage()
+        last_maintenance = time.monotonic()
+        sniffer = subprocess.Popen(whsniff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        stack.callback(stop_process, sniffer)
+        dissector = subprocess.Popen(tshark_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, env=tshark_env)
+        stack.callback(stop_process, dissector)
         def relay_capture():
             try:
                 while not STOP.is_set():
                     chunk = sniffer.stdout.read(65536)
                     if not chunk:
                         break
-                    pcap.write(chunk)
-                    pcap.flush()
+                    if pcap:
+                        pcap.write(chunk)
                     dissector.stdin.write(chunk)
                     dissector.stdin.flush()
             except Exception as exc:
@@ -299,8 +342,15 @@ def run_locked(args: argparse.Namespace) -> int:
                             if args.print_events:
                                 print(encoded, flush=True)
                 now = time.monotonic()
+                if policy["enabled"] and now-last_maintenance >= policy["check_interval_seconds"]:
+                    maintain_storage()
+                    last_maintenance = time.monotonic()
+                # A frequent guard is independent of the larger prune interval.
                 if now - last_flush >= min(2, args.stats_interval):
                     store.flush()
+                    if policy["enabled"]:
+                        check_free([args.database.parent, *( [pcap_path.parent] if pcap_path else []),
+                                    *( [args.events_file.parent] if args.events_file else [])], policy["minimum_free_mib"])
                     last_flush = now
                 if now - last_report >= args.stats_interval:
                     snap = store.snapshot()
@@ -327,7 +377,7 @@ def run_locked(args: argparse.Namespace) -> int:
                         stream.close()
 
         log(f"Capture stopped. Decoded packets: {packet_count}")
-        log(f"PCAP file: {pcap_path}")
+        log(f"First PCAP file: {pcap_path}" if pcap_path else "No PCAP file was created.")
         for message in relay_error:
             log("ERROR: " + message)
         if not interrupted:
@@ -346,7 +396,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--whsniff", default="whsniff", help="Path/name of whsniff executable")
     parser.add_argument("--tshark", default="tshark", help="Path/name of TShark executable")
     parser.add_argument("--output-dir", type=Path, default=Path("data/captures"))
-    parser.add_argument("--pcap-file", type=Path, help="Explicit PCAP output path")
+    parser.add_argument("--pcap-file", type=Path, help="Explicit unmanaged PCAP output path (requires retention disabled)")
+    parser.add_argument("--no-pcap", action="store_true", help="Never write PCAP to disk; keep TShark/SQLite live")
+    parser.add_argument("--retention-config", type=Path, default=Path("config/retention.json"), help="JSON storage policy")
     parser.add_argument("--events-file", type=Path, help="Append decoded packet events as JSONL")
     parser.add_argument("--print-events", action="store_true", help="Print normalized packet JSONL to stdout")
     parser.add_argument("--include-sensitive-ek", action="store_true", help="Include full raw TShark output in the private events file; may contain keys or decrypted payloads")

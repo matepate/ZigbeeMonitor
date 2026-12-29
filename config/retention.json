@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "check_interval_seconds": 30,
+  "minimum_free_mib": 256,
+  "pcap": {
+    "enabled": true,
+    "max_age_days": 7,
+    "max_total_mib": 2048,
+    "rotate_mib": 64,
+    "rotate_minutes": 60
+  },
+  "database": {
+    "max_age_days": 30,
+    "max_rows": 1000000,
+    "max_size_mib": 1024
+  }
+}
