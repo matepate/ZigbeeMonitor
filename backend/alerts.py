@@ -168,6 +168,9 @@ def activity_measurements(snapshot,cfg):
         key=device["device_key"]
         def add_device(metric,value,threshold,recovery,reason,direction="high",observed_at=None):
             ident=f"device|{key}|{metric}"
+            provenance=("low" if metric=="ias_battery_low" else "percentage" if metric in
+                ("battery_pct","battery_critical_pct","rapid_discharge","battery_replacement") else None)
+            verification=device.get(provenance+"_verification_level") if provenance else None
             out[ident]={"key":ident,"scope":"device","scope_id":key,"name":device["name"],
                 "network_id":device["network_id"],"metric":metric,"label":METRIC_NAMES[metric],
                 "threshold":threshold,"recovery_threshold":recovery,"direction":direction,
@@ -175,8 +178,10 @@ def activity_measurements(snapshot,cfg):
                 "unavailable_reason":reason,"session_id":session["id"],"channel":session["channel"],
                 "window_start":start,"window_end":end,"observed_at":observed_at,
                 "evaluated_at":activity.get("as_of"),"stable_key":device.get("stable_key"),
-                "percentage_source":device.get("percentage_source"),"decoder":device.get("percentage_decoder"),
-                "experimental":bool(device.get("percentage_experimental"))}
+                "percentage_source":device.get("percentage_source") if provenance=="percentage" else None,
+                "decoder":device.get(provenance+"_decoder") if provenance else None,
+                "experimental":verification=="experimental" if verification is not None else bool(device.get("percentage_experimental")) if provenance=="percentage" else False,
+                "verification_level":verification}
         limit=device["battery_threshold_pct"]
         if device["battery_powered"] and limit is not None:
             reason=("Capture not live" if activity.get("status")!="monitoring" else

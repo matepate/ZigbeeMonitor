@@ -6,7 +6,7 @@ This candidate extends the device-monitoring release. It remains entirely passiv
 
 1. Stop the old capture supervisor. Back up the capture and alert databases using the existing backup procedure. Keep the prior source and config files.
 2. Run the existing `exporter/export_zigbee_epid.py --network ... --output data/zigbee_devices.tsv` command again (repeat `--network` and your ioBroker options as before). Use a full export, not `--types-only`.
-3. Install the candidate code. Merge settings from `config/alerts.json` into your local configuration, preserving MQTT credentials, keys, retention and paths. Merge the shipped `lumi-sen-ill-mgl01-fcc0` definition into your existing `config/battery_decoders.json`, replacing any earlier experimental definition with the same name. Preserve your other verified custom definitions and keep unverified examples disabled.
+3. Install the candidate code. Merge settings from `config/alerts.json` into your local configuration, preserving MQTT credentials, keys, retention and paths. Merge the shipped `lumi-sen-ill-mgl01-fcc0` and both `ikea-tradfri-motion-*-battery` definitions into your existing `config/battery_decoders.json`, replacing any earlier experimental definition with the same name. If you manually installed the earlier suggested exact-build IKEA rule `ikea-e1525-e1745-legacy-battery`, remove it so it does not shadow the shipped upstream-verified range. Preserve your other verified custom definitions and keep unverified examples disabled.
 4. Restart the capture supervisor (host or capture overlay), then rebuild/restart the API and frontend with the existing `docker compose up -d --build` workflow. The capture writer automatically adds the new tables and columns. No SQL data conversion or external dependency is required.
 5. Check `GET /api/device-monitoring`, and the Battery & device activity dashboard. Confirm a known device's IEEE, ExtPANID, manufacturer and model. Allow the learning period to accumulate live evidence.
 
@@ -29,7 +29,8 @@ Persistent state uses lowercase `extpanid:ieee` (16 hex digits each). Existing A
 | LUMI `lumi.sen_ill.mgl01` | FCC0/00F7 tag 1, unsigned 16-bit little-endian millivolts | Enabled; five distinct captured payloads, 12 frames, compared with ioBroker; firmware unspecified |
 | Other Xiaomi/Aqara/Lumi | FF01 and FCC0/F7 typed tag blobs; FF02 raw structure | Parser tested synthetically; per-model/firmware and EK payload exposure pending |
 | Tuya/MOES/Avatto | Typed EF00 datapoint payload, exact manufacturer/model fingerprint and configured command/type | Parser tested synthetically; no universal TS0601 mapping; real mappings pending |
-| IKEA | Exact manufacturer/model/firmware or software build scaling override | Configuration and scaling tested synthetically; actual models/builds pending |
+| IKEA E1525/E1745 | Exact `IKEA of Sweden / TRADFRI motion sensor` with numerical software-build ranges | Upstream verified; synthetic regression reports for actual exported build `2.0.022`, no local RF samples |
+| Other IKEA | Exact manufacturer/model/firmware or software build scaling override | Configuration and scaling tested synthetically; other models/builds pending |
 | Custom | Explicit attribute field, scaling, enumeration, calibrated voltage curve | Configuration tested synthetically |
 
 Xiaomi's known tag-1 voltage convention and FF02 structure element ordering were reviewed against ZHA handlers. IKEA's differing historical percentage scale was confirmed upstream; it is deliberately not applied globally. All requested Xiaomi models (`lumi.sensor_ht`, `lumi.weather`, `lumi.sensor_magnet`, `lumi.sensor_magnet.aq2`, `lumi.sensor_motion`, `lumi.sensor_motion.aq2`, `lumi.sensor_switch`, `lumi.sensor_switch.aq2`, `lumi.vibration.aq1`, `lumi.sensor_wleak.aq1`, `lumi.motion.ac02`, `lumi.magnet.ac01`) still require actual model/firmware verification. The disabled example definitions are candidates/templates, not supported-device guarantees.
@@ -42,9 +43,35 @@ The model-specific definition sets `voltage_preference_seconds: 10800` (three ho
 
 Both measurements are retained in normalized history, with `voltage_preference_seconds` identifying preferred-source reports. Separate source state survives retention and restarts for IEEE-identified devices. The dashboard shows millivolts, the selected decoder and source status; the history chart distinguishes preferred and other source readings. Merely switching between coarse and precise sources is not counted as a battery-value change.
 
+### IKEA TRÅDFRI motion sensor (E1525/E1745)
+
+The [upstream device definition](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/devices/ikea.ts) selects the [IKEA battery converter](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/ikea.ts). For the exact Zigbee manufacturer `IKEA of Sweden` and model ID `TRADFRI motion sensor`, two enabled definitions interpret standard Power Configuration cluster 0x0001, attribute 0x0021:
+
+| Exported software build | Scale | Valid raw values | Level |
+|---|---|---|---|
+| Before 2.4.0, including 2.0.022 | × 1 | 0–100 | upstream_verified |
+| 2.4.0 and later, including 24.4.5 | × 0.5 | 0–200 | upstream_verified |
+| Missing/unrecognized build | Standard ZCL × 0.5 fallback | 0–200 | experimental |
+
+Build components are compared numerically, not lexicographically; zero padding is accepted. Non-numeric builds, prereleases, and other unrecognized formats don't match a range. Exact build/firmware overrides take priority over a range; conflicting equally specific rules are not selected. Invalid raw values (including 255) are unknown, including legacy values 101–200: they cannot fall through to the generic scale. Other models are unaffected. This is a reference-backed interpretation of device reports, not a local capture validation or a voltage-derived estimate. No battery report means no actual battery percentage. The supplied ioBroker build is `2.0.022`; a correctly exported metadata sidecar is required. Re-export if firmware changes.
+
+### Decoder verification levels
+
+Each normalized battery event has a `verification_level`:
+
+| Level | Meaning |
+|---|---|
+| `capture_verified` | Mapping confirmed against real captured payloads for the fingerprint (LUMI illuminance sensor) |
+| `upstream_verified` | Mapping supported by a specific established upstream implementation, or standard ZCL/IAS specification; not confirmation of this installation's RF captures |
+| `experimental` | Unconfirmed candidate, ambiguous build fallback, or legacy custom mapping without explicit verification |
+
+The configuration accepts these three strings only. `experimental` remains a compatibility boolean and is derived from the verification level for new events; an explicitly contradictory boolean is rejected at startup. Legacy custom definitions without a level remain loadable but are conservatively experimental unless they are the previously verified LUMI mapping. Declare a level explicitly after checking the relevant evidence. Old events and state without a level are classified at read time: known standard decoders are reference-backed; the prior nonexperimental LUMI fingerprint is capture verified; old IKEA motion-sensor standard percentage readings and unclassified custom events are experimental. Historical values and timestamps are preserved rather than recalculated.
+
+The API exposes the per-reading percentage, voltage, low alarm and state levels independently. Preferred/fallback voltage keeps its own level. Battery history includes the event-level status and the software build recorded at event time (null for legacy rows), and dashboard rows, detail history and a verification filter use the same labels (green, blue, amber). Battery percentage/IAS alert measurements, including MQTT incident `last_measurement`, carry their source verification level. Existing low-battery thresholds are unchanged, so experimental readings may still raise explicitly marked alerts; lifetime/discharge/replacement analytics require a contiguous comparable verified percentage history and exclude experimental readings.
+
 ### Custom definitions
 
-Copy a verified definition from `config/battery_decoders.example.json` into `config/battery_decoders.json` (schema version 1), set the actual fingerprint and field, and set `enabled: true`. JSON only; there is no YAML dependency. The capture validates definitions at startup and refuses invalid settings. The optional CLI setting is `--battery-decoders PATH`. Use `experimental: true` until the exact fingerprint and payload have been verified with captures. Exact firmware/build rules take priority; equally specific conflicting definitions are ignored rather than resolved by file ordering.
+Copy a verified definition from `config/battery_decoders.example.json` into `config/battery_decoders.json` (schema version 1), set the actual fingerprint and field, and set `enabled: true`. JSON only; there is no YAML dependency. The capture validates definitions at startup and refuses invalid settings. The optional CLI setting is `--battery-decoders PATH`. Use `verification_level: "experimental"` until reference or real-payload evidence is available. Numeric range keys `software_build_id_min` (inclusive) and `software_build_id_before` (exclusive) are optional and cannot be combined with an exact `software_build_id`. Exact firmware/build matches take priority, then version ranges, then model-only rules; equally specific conflicting definitions are ignored rather than resolved by file ordering.
 
 Supported kinds: `attribute` (single attribute ID and explicit numeric EK field), `xiaomi_tagged` (complete tag blob and tag), `xiaomi_struct` (complete FF02 structure bytes), `tuya` (complete decoded command payload, explicit datapoint/type/command list), and `standard_scale` (requires firmware/build fingerprint). Outputs are `battery_pct`, `battery_voltage_mv`, `battery_state`, or `battery_low`; enum mappings require exact values. Optional `voltage_curve` is a strictly sorted array of [millivolts, percentage] calibration points; values outside the curve are not extrapolated. A voltage-only report never clears a valid percentage. An estimated percentage never displaces a valid reported one. To prefer a verified higher-resolution voltage source, specify `voltage_preference_seconds` (integer, 1–604800; allowed only on voltage definitions). Omit it for normal latest-report behavior.
 
@@ -83,11 +110,11 @@ Example overrides in the `device_monitoring` object of `config/alerts.json`:
 
 Override precedence is global, ExtPANID, ExtPANID:PAN, legacy short device key, stable IEEE key. Fixed intervals are explicit overrides; null disables the threshold. `event_driven` suppresses automatic negative alerts; an explicit inactivity threshold is still an operator choice.
 
-MQTT's existing raised/recovered incident envelope carries e.g. `metric: "ias_battery_low"`, `value: 1`, `threshold: 1`, `stable_key`, `scope_id`, and timestamps for evaluation/observation. Percentage incidents additionally carry source and decoder metadata. Existing topics, event IDs, and QoS behavior are preserved.
+MQTT's existing raised/recovered incident envelope carries e.g. `metric: "ias_battery_low"`, `value: 1`, `threshold: 1`, `stable_key`, `scope_id`, and timestamps for evaluation/observation. Percentage and IAS incidents carry relevant source and decoder metadata, including `verification_level` in the incident's `last_measurement`. Existing topics, event IDs, and QoS behavior are preserved.
 
 ## History, analytics and dashboard
 
-`GET /api/battery-history?device_key=00124b0000000001:00158d0000000011&limit=500` returns normalized events in time order; session-local short IDs are also accepted, optionally with `session_id`. Each event includes decoder, cluster, attribute/datapoint/command, source, values and experimental flag, plus the optional preferred-voltage freshness window.
+`GET /api/battery-history?device_key=00124b0000000001:00158d0000000011&limit=500` returns normalized events in time order; session-local short IDs are also accepted, optionally with `session_id`. Each event includes decoder, cluster, attribute/datapoint/command, source, values, software build (when available), verification level and compatibility experimental flag, plus the optional preferred-voltage freshness window.
 
 The existing packet age policy also deletes battery history; the row ceiling is applied independently to battery events, and the total size target may prune battery history. Compact current readings and bounded learning samples survive packet/history pruning. Lifetime projections use only comparable nonexperimental reported percentages, daily medians, robust median slope, at least five distinct observed days spanning seven days, a meaningful decline, and a consistency guard. Estimates are low/medium confidence, not guarantees. A >=20-point jump suggests a possible replacement, not proof; changing decoders resets comparable history. Rapid discharge defaults to 10 percentage points/day and requires separated comparable reports.
 

@@ -15,7 +15,40 @@
       "raw_max": 4500,
       "enabled": true,
       "experimental": false,
-      "voltage_preference_seconds": 10800
+      "voltage_preference_seconds": 10800,
+      "verification_level": "capture_verified"
+    },
+    {
+      "name": "ikea-tradfri-motion-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI motion sensor",
+      "software_build_id_before": "2.4.0",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified"
+    },
+    {
+      "name": "ikea-tradfri-motion-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI motion sensor",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
     },
     {
       "name": "lumi-weather-ff01-tag1",
@@ -30,7 +63,8 @@
       "raw_min": 1500,
       "raw_max": 4500,
       "enabled": false,
-      "experimental": true
+      "experimental": true,
+      "verification_level": "experimental"
     },
     {
       "name": "lumi-motion-fcc0-candidate",
@@ -45,7 +79,8 @@
       "raw_min": 1500,
       "raw_max": 4500,
       "enabled": false,
-      "experimental": true
+      "experimental": true,
+      "verification_level": "experimental"
     },
     {
       "name": "tuya-fingerprint-placeholder",
@@ -63,7 +98,8 @@
       "output": "battery_pct",
       "raw_max": 100,
       "enabled": false,
-      "experimental": true
+      "experimental": true,
+      "verification_level": "experimental"
     },
     {
       "name": "ikea-firmware-placeholder",
@@ -77,7 +113,8 @@
       "scale": 1,
       "raw_max": 100,
       "enabled": false,
-      "experimental": true
+      "experimental": true,
+      "verification_level": "experimental"
     }
   ]
 }

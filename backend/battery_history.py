@@ -9,8 +9,10 @@ import json
 import math
 if __package__:
     from . import learning
+    from .battery_decoders import legacy_verification
 else:
     import learning
+    from battery_decoders import legacy_verification
 
 
 STATE_COLUMNS = {
@@ -26,6 +28,10 @@ STATE_COLUMNS = {
     "preferred_voltage_preference_seconds":"INTEGER",
     "fallback_voltage_v":"REAL", "fallback_voltage_at":"REAL",
     "fallback_voltage_decoder":"TEXT", "fallback_voltage_experimental":"INTEGER",
+    "percentage_verification_level":"TEXT", "voltage_verification_level":"TEXT",
+    "preferred_voltage_verification_level":"TEXT", "fallback_voltage_verification_level":"TEXT",
+    "low_verification_level":"TEXT", "state_verification_level":"TEXT",
+    "state_decoder":"TEXT", "last_decoder_verification_level":"TEXT",
 }
 PERSIST_FIELDS = (
     "last_tx","battery_pct","battery_pct_at","battery_voltage_v","battery_voltage_at",
@@ -35,6 +41,9 @@ PERSIST_FIELDS = (
     "preferred_voltage_v","preferred_voltage_at","preferred_voltage_decoder","preferred_voltage_experimental",
     "preferred_voltage_preference_seconds","fallback_voltage_v","fallback_voltage_at",
     "fallback_voltage_decoder","fallback_voltage_experimental",
+    "percentage_verification_level","voltage_verification_level",
+    "preferred_voltage_verification_level","fallback_voltage_verification_level",
+    "low_verification_level","state_verification_level","state_decoder","last_decoder_verification_level",
 )
 
 
@@ -61,8 +70,50 @@ def ensure_schema(db):
     """)
     if "voltage_preference_seconds" not in {r[1] for r in db.execute("PRAGMA table_info(battery_events)")}:
         db.execute("ALTER TABLE battery_events ADD COLUMN voltage_preference_seconds INTEGER")
+    for column in ("verification_level","software_build_id"):
+        if column not in {r[1] for r in db.execute("PRAGMA table_info(battery_events)")}:
+            db.execute(f"ALTER TABLE battery_events ADD COLUMN {column} TEXT")
     learning.ensure_schema(db)
     db.commit()
+
+
+def historical_level(decoder,experimental,manufacturer,model_id,percentage=False):
+    # Old IKEA standard percentage events have no recorded firmware or
+    # scaling choice; don't retrospectively assert correct interpretation.
+    if (percentage and decoder=="standard_zcl" and
+            manufacturer=="IKEA of Sweden" and model_id=="TRADFRI motion sensor"):
+        return "experimental"
+    return legacy_verification(decoder,experimental,manufacturer,model_id)
+
+
+def fill_verification(row):
+    """Read legacy state safely, without relabelling explicit historical levels."""
+    for prefix,value_field in (("percentage","battery_pct_at"),("voltage","battery_voltage_at"),
+            ("preferred_voltage","preferred_voltage_at"),("fallback_voltage","fallback_voltage_at"),
+            ("low","battery_low_at"),("state","battery_state_at"),("last_decoder","last_battery_report")):
+        field=prefix+"_verification_level"
+        decoder=row.get("last_decoder" if prefix=="last_decoder" else prefix+"_decoder")
+        if row.get(field) is None and prefix=="last_decoder":
+            # The old event may be identifiable via its most recent dimension.
+            for dim,at in (("percentage","battery_pct_at"),("voltage","battery_voltage_at"),
+                           ("preferred_voltage","preferred_voltage_at"),("fallback_voltage","fallback_voltage_at"),
+                           ("low","battery_low_at"),("state","battery_state_at")):
+                if decoder and row.get(dim+"_decoder")==decoder and row.get(at)==row.get(value_field):
+                    row[field]=row.get(dim+"_verification_level")
+                    if row[field] is not None:
+                        break
+        if row.get(field) is None:
+            row[field]=historical_level(decoder,row.get(prefix+"_experimental"),
+                row.get("manufacturer"),row.get("model_id"),prefix=="percentage")
+            if row[field] is None and row.get(value_field) is not None:
+                row[field]="experimental"
+        if prefix in ("percentage","voltage","preferred_voltage","fallback_voltage") and row[field] is not None:
+            row[prefix+"_experimental"]=int(row[field]=="experimental")
+
+
+def event_verification(e,row):
+    return e.get("verification_level") or historical_level(e.get("decoder"),e.get("experimental"),
+                    row.get("manufacturer"),row.get("model_id"),"battery_pct" in e) or "experimental"
 
 
 def new_inventory(db,sid,resolver):
@@ -77,6 +128,8 @@ def new_inventory(db,sid,resolver):
         row=db.execute("SELECT state_json FROM persistent_device_state WHERE stable_key=?",(stable,)).fetchone()
         if row:
             values=json.loads(row[0])
+            values.update(manufacturer=meta["manufacturer"],model_id=meta["model_id"])
+            fill_verification(values)
             db.execute(f"UPDATE device_activity SET {','.join(k+'=?' for k in PERSIST_FIELDS)} WHERE session_id=? AND device_key=?",
                        (*(values.get(k) for k in PERSIST_FIELDS),sid,key))
 
@@ -84,7 +137,11 @@ def new_inventory(db,sid,resolver):
 def get_row(db,sid,key):
     cursor=db.execute("SELECT * FROM device_activity WHERE session_id=? AND device_key=?",(sid,key))
     row=cursor.fetchone()
-    return dict(zip((x[0] for x in cursor.description),row)) if row else None
+    if row is None:
+        return None
+    result=dict(zip((x[0] for x in cursor.description),row))
+    fill_verification(result)
+    return result
 
 
 def persist(db,row):
@@ -127,9 +184,9 @@ def apply_voltage_selection(row, as_of):
         prefix,status="fallback","fallback"
     else:
         prefix,status="preferred","last_known_preferred"
-    for field in ("v","at","decoder","experimental"):
+    for field in ("v","at","decoder","experimental","verification_level"):
         target="battery_voltage_"+field if field in ("v","at") else "voltage_"+field
-        row[target]=row[prefix+"_voltage_"+field]
+        row[target]=row.get(prefix+"_voltage_"+field)
     row["voltage_source_status"]=status
 
 
@@ -140,6 +197,7 @@ def update_voltage(row,e,ts):
     old_decoder=row.get("voltage_decoder")
     val=e["battery_voltage_mv"]
     val=val/1000 if val is not None else None
+    level=event_verification(e,row)
     hold=e.get("voltage_preference_seconds")
     if hold and val is not None:
         prefix="preferred"
@@ -156,10 +214,11 @@ def update_voltage(row,e,ts):
     previous_source_decoder=row.get(prefix+"_voltage_decoder")
     row.update({prefix+"_voltage_v":val,prefix+"_voltage_at":ts,
                 prefix+"_voltage_decoder":e["decoder"],
-                prefix+"_voltage_experimental":int(e.get("experimental",False))})
+                prefix+"_voltage_experimental":int(level=="experimental"),
+                prefix+"_voltage_verification_level":level})
     if row.get("preferred_voltage_at") is None:
         row.update(battery_voltage_v=val,battery_voltage_at=ts,voltage_decoder=e["decoder"],
-                   voltage_experimental=int(e.get("experimental",False)))
+                   voltage_experimental=int(level=="experimental"),voltage_verification_level=level)
     apply_voltage_selection(row,ts)
     # A source change (coarse vs precise) alone is not a battery-value
     # change. Compare against the previous measurement from the same
@@ -196,13 +255,14 @@ def update_battery(db,sid,key,source,packet):
     # including short MAC retransmissions of the exact frame (checked upstream).
     changed=False
     accepted=False
+    software_build_id=json.loads(row.get("metadata_json") or "{}").get("software_build_id")
     for e in events:
         if row["last_battery_report"] is not None and ts<row["last_battery_report"]:
             continue
         dimensions=[("battery_pct","battery_pct_at","percentage_decoder"),
                     ("battery_voltage_mv","battery_voltage_at","voltage_decoder"),
                     ("battery_low","battery_low_at","low_decoder"),
-                    ("battery_state","battery_state_at",None)]
+                    ("battery_state","battery_state_at","state_decoder")]
         if not any(k in e for k,_,_ in dimensions):
             continue
         old=db.execute("""SELECT 1 FROM battery_events WHERE session_id=? AND device_key=?
@@ -212,14 +272,15 @@ def update_battery(db,sid,key,source,packet):
                                 e.get("battery_pct"),e.get("battery_voltage_mv"),e.get("battery_low"),e.get("battery_state"))).fetchone()
         if old:
             continue
+        level=event_verification(e,row)
         db.execute("""INSERT INTO battery_events(session_id,device_key,stable_key,timestamp,extpanid,ieee,
                    manufacturer,model_id,decoder,source_cluster,source_attribute,source_datapoint,source_command,
-                   battery_pct,battery_voltage_mv,battery_low,battery_state,percentage_source,experimental,voltage_preference_seconds)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   battery_pct,battery_voltage_mv,battery_low,battery_state,percentage_source,experimental,voltage_preference_seconds,verification_level,software_build_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (sid,key,row["stable_key"],ts,source.get("epid"),row["ieee"],row["manufacturer"],row["model_id"],
                     e["decoder"],e["source_cluster"],e.get("source_attribute"),e.get("source_datapoint"),e.get("source_command"),
                     e.get("battery_pct"),e.get("battery_voltage_mv"),e.get("battery_low"),e.get("battery_state"),
-                    e.get("percentage_source"),int(e.get("experimental",False)),e.get("voltage_preference_seconds")))
+                    e.get("percentage_source"),int(level=="experimental"),e.get("voltage_preference_seconds"),level,software_build_id))
         accepted=True
         for field,at,decoder in dimensions:
             if field not in e or (row[at] is not None and ts<row[at]):
@@ -239,10 +300,12 @@ def update_battery(db,sid,key,source,packet):
             row[at]=ts
             if decoder:
                 row[decoder]=e["decoder"]
+                row[decoder.removesuffix("_decoder")+"_verification_level"]=level
             if field=="battery_pct":
                 row["percentage_source"]=e.get("percentage_source")
-                row["percentage_experimental"]=int(e.get("experimental",False))
+                row["percentage_experimental"]=int(level=="experimental")
         row["last_decoder"]=e["decoder"]
+        row["last_decoder_verification_level"]=level
     if accepted:
         learning.observe(db,row["stable_key"],"battery",sid,ts,row.get("last_decode_failure"))
         row["last_battery_report"]=ts
@@ -263,4 +326,10 @@ def history(db,key,session_id,limit=500):
         where="device_key=? AND session_id=?"
         args=(key,session_id)
     cur=db.execute(f"SELECT * FROM battery_events WHERE {where} ORDER BY timestamp DESC,id DESC LIMIT ?",(*args,limit))
-    return [dict(zip((x[0] for x in cur.description),r)) for r in reversed(cur.fetchall())]
+    rows=[dict(zip((x[0] for x in cur.description),r)) for r in reversed(cur.fetchall())]
+    for e in rows:
+        e["verification_level"]=e.get("verification_level") or historical_level(e["decoder"],e.get("experimental"),
+            e.get("manufacturer"),e.get("model_id"),e.get("source_cluster")==1 and e.get("source_attribute")==33) or "experimental"
+        # Expose the compatibility flag consistently, including legacy history.
+        e["experimental"]=int(e["verification_level"]=="experimental")
+    return rows

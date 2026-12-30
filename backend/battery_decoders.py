@@ -59,8 +59,39 @@ def global_report(f, manufacturer=False):
     return True
 
 
+VERIFICATION_LEVELS=frozenset(("capture_verified","upstream_verified","experimental"))
+STANDARD_DECODERS=frozenset(("standard_zcl","ias_zone"))
+
+
+def legacy_verification(decoder,experimental=None,manufacturer=None,model_id=None):
+    """Classify old data without promoting arbitrary legacy custom rules."""
+    if experimental:
+        return "experimental"
+    if decoder in STANDARD_DECODERS:
+        return "upstream_verified"
+    if (decoder=="lumi-sen-ill-mgl01-fcc0" and experimental is not None
+            and manufacturer=="LUMI" and model_id=="lumi.sen_ill.mgl01"):
+        return "capture_verified"
+    return "experimental" if decoder else None
+
+
+def definition_verification(r):
+    if "verification_level" in r:
+        return r["verification_level"]
+    # Preserve the exact mapping shipped before the explicit level existed;
+    # all other unclassified custom definitions remain experimental.
+    known={"name":"lumi-sen-ill-mgl01-fcc0","manufacturer":"LUMI","model_id":"lumi.sen_ill.mgl01",
+           "kind":"xiaomi_tagged","cluster":0xfcc0,"attribute":0xf7,
+           "field":"zbee_zcl.attr.ostr","tag":1,"output":"battery_voltage_mv","experimental":False}
+    if all(r.get(k)==v for k,v in known.items()) and r.get("scale",1)==1 and "voltage_curve" not in r:
+        return "capture_verified"
+    return "experimental"
+
+
 def event(decoder, cluster, source, **values):
-    return {"decoder":decoder,"source_cluster":cluster,"source_attribute":source,**values}
+    level=legacy_verification(decoder)
+    return {"decoder":decoder,"source_cluster":cluster,"source_attribute":source,
+            "verification_level":level,"experimental":level=="experimental",**values}
 
 
 def standard_zcl(f,cluster):
@@ -214,6 +245,19 @@ OUTPUTS={"battery_pct","battery_voltage_mv","battery_state","battery_low"}
 KINDS={"attribute","xiaomi_tagged","xiaomi_struct","tuya","standard_scale"}
 
 
+def software_version(value):
+    """Compare numeric IKEA software builds, including zero-padded components.
+
+    Unknown/non-numeric builds deliberately don't match a range.
+    """
+    if not isinstance(value,str) or not re.fullmatch(r"[vV]?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}",value.strip()):
+        return None
+    return tuple(int(part) for part in value.strip().lstrip("vV").split("."))
+
+
+VERSION_BOUNDS=("software_build_id_min","software_build_id_before")
+
+
 def validate_definitions(raw):
     if not isinstance(raw,dict) or set(raw)!={"schema_version","definitions"} or raw["schema_version"]!=1 or not isinstance(raw["definitions"],list):
         raise ValueError("Battery definitions must use schema_version 1 and a definitions array")
@@ -224,7 +268,8 @@ def validate_definitions(raw):
             raise ValueError("Decoder definition must be an object")
         allowed={"name","kind","manufacturer","model_id","firmware","software_build_id",
                  "cluster","attribute","field","tag","datapoint","dp_type","commands","output","scale",
-                 "raw_min","raw_max","enum","voltage_curve","enabled","experimental","voltage_preference_seconds"}
+                 "raw_min","raw_max","enum","voltage_curve","enabled","experimental","voltage_preference_seconds",
+                 "verification_level",*VERSION_BOUNDS}
         if set(r)-allowed or any(not isinstance(r.get(k),str) or not r[k].strip() for k in ("name","manufacturer","model_id")):
             raise ValueError("Decoder definition needs name and exact manufacturer/model_id")
         if r["name"] in names or r.get("kind") not in KINDS or r.get("output") not in OUTPUTS:
@@ -236,6 +281,19 @@ def validate_definitions(raw):
         for k in ("enabled","experimental"):
             if k in r and type(r[k]) is not bool:
                 raise ValueError(f"{r['name']}: {k} must be boolean")
+        if "verification_level" in r:
+            if not isinstance(r["verification_level"],str) or r["verification_level"] not in VERIFICATION_LEVELS:
+                raise ValueError(f"{r['name']}: unknown verification_level")
+            if "experimental" in r and r["experimental"]!=(r["verification_level"]=="experimental"):
+                raise ValueError(f"{r['name']}: experimental flag contradicts verification_level")
+        for bound in VERSION_BOUNDS:
+            if bound in r and software_version(r[bound]) is None:
+                raise ValueError(f"{r['name']}: invalid numeric software build bound")
+        if any(k in r for k in VERSION_BOUNDS):
+            if "software_build_id" in r:
+                raise ValueError("Use exact build or numeric range, not both")
+            if all(k in r for k in VERSION_BOUNDS) and software_version(r[VERSION_BOUNDS[0]])>=software_version(r[VERSION_BOUNDS[1]]):
+                raise ValueError("Empty or reversed software build range")
         def int_range(k,hi):
             if type(r.get(k)) is not int or not 0<=r[k]<=hi:
                 raise ValueError(f"{r['name']}: invalid {k}")
@@ -251,8 +309,8 @@ def validate_definitions(raw):
         else:
             int_range("attribute",65535)
             if r["kind"]=="standard_scale":
-                if r["cluster"]!=1 or r["attribute"]!=0x21 or r["output"]!="battery_pct" or not ("firmware" in r or "software_build_id" in r):
-                    raise ValueError("Scaling overrides require exact firmware/build on ZCL 0x0001/0x0021")
+                if r["cluster"]!=1 or r["attribute"]!=0x21 or r["output"]!="battery_pct" or not any(k in r for k in ("firmware","software_build_id",*VERSION_BOUNDS)):
+                    raise ValueError("Scaling overrides require firmware/build fingerprint on ZCL 0x0001/0x0021")
             elif "field" not in r:
                 raise ValueError("Explicit EK field required")
             if r["kind"]=="xiaomi_tagged":
@@ -284,7 +342,10 @@ def validate_definitions(raw):
                 if not (0<pair[0]<=65535 and pair[0]>previous[0] and 0<=pair[1]<=100 and pair[1]>=previous[1]):
                     raise ValueError("Curve must be sorted by increasing voltage and nondecreasing %")
                 previous=pair
-        result.append(dict(r))
+        normalized=dict(r)
+        normalized["verification_level"]=definition_verification(r)
+        normalized["experimental"]=normalized["verification_level"]=="experimental"
+        result.append(normalized)
     return result
 
 
@@ -295,8 +356,18 @@ def load_definitions(path):
 
 
 def matches(r,metadata):
-    return r.get("enabled",True) and metadata and all(
-        metadata.get(k)==r[k] for k in ("manufacturer","model_id","firmware","software_build_id") if k in r)
+    if not (r.get("enabled",True) and metadata and all(
+            metadata.get(k)==r[k] for k in ("manufacturer","model_id","firmware","software_build_id") if k in r)):
+        return False
+    if any(k in r for k in VERSION_BOUNDS):
+        version=software_version(metadata.get("software_build_id"))
+        if version is None:
+            return False
+        if VERSION_BOUNDS[0] in r and version<software_version(r[VERSION_BOUNDS[0]]):
+            return False
+        if VERSION_BOUNDS[1] in r and version>=software_version(r[VERSION_BOUNDS[1]]):
+            return False
+    return True
 
 
 def curve_percentage(curve,v):
@@ -329,8 +400,19 @@ def decode_custom(f,cluster,r):
         if not global_report(f):
             return None
         raw=single(f,"zbee_zcl_general.power_config.attr.batt_percentage")
-        if raw is not None and not 0<=raw<=200:
+        # A matched scaling rule is authoritative for this attribute.
+        # Unknown/reserved/out-of-range values must not fall through to
+        # the generic scaling, which could manufacture a plausible value.
+        if raw is None:
             return None
+        valid=0<=raw<=200 and r.get("raw_min",0)<=raw<=r.get("raw_max",200)
+        value=raw*r.get("scale",1) if valid else None
+        valid=valid and 0<=value<=100
+        level=definition_verification(r)
+        return event(r["name"],cluster,r["attribute"],
+                     battery_pct=value if valid else None,
+                     percentage_source="reported" if valid else None,
+                     verification_level=level,experimental=level=="experimental")
     elif attr_ids(f)!={r["attribute"]}:
         return None
     elif kind in ("xiaomi_tagged","xiaomi_struct"):
@@ -350,7 +432,8 @@ def decode_custom(f,cluster,r):
         if not math.isfinite(value) or not 0<=value<=(100 if output=="battery_pct" else 65535):
             return None
     e=event(r["name"],cluster,r.get("attribute"),**{output:value})
-    e["experimental"]=r.get("experimental",True)
+    e["verification_level"]=definition_verification(r)
+    e["experimental"]=e["verification_level"]=="experimental"
     if "voltage_preference_seconds" in r:
         e["voltage_preference_seconds"]=r["voltage_preference_seconds"]
     if kind=="tuya":
@@ -381,7 +464,7 @@ class DecoderRegistry:
             if matches(r,metadata):
                 decoded=decode_custom(f,cluster,r)
                 if decoded:
-                    specificity=sum(k in r for k in ("firmware","software_build_id"))
+                    specificity=(sum(k in r for k in ("firmware","software_build_id")),int(any(k in r for k in VERSION_BOUNDS)))
                     custom.append((specificity,decoded))
         # Select one source per dimension. Keep calibrated estimates distinct
         # and never override a device-reported percentage with an estimate.
@@ -404,6 +487,14 @@ class DecoderRegistry:
                     e["percentage_source"]=top[0]["percentage_source"]
                 selected.append(e)
         out.extend(selected)
+        # When a model has a firmware-dependent scaling rule but no unique
+        # match, the legacy ZCL fallback is a candidate, not verified scaling.
+        if metadata and any(r.get("enabled",True) and r["kind"]=="standard_scale"
+                and r["manufacturer"]==metadata.get("manufacturer") and r["model_id"]==metadata.get("model_id")
+                and any(k in r for k in VERSION_BOUNDS) for r in self.definitions):
+            for e in out:
+                if e["decoder"]=="standard_zcl" and "battery_pct" in e:
+                    e.update(verification_level="experimental",experimental=True)
         return out
 
 

@@ -3,6 +3,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 import statistics
+if __package__:
+    from .battery_history import historical_level
+else:
+    from battery_history import historical_level
 
 DAY=86400
 
@@ -15,9 +19,11 @@ def analyze(db,stable,key,sid,now):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='battery_events'").fetchone():
         return result
     where,args=("stable_key=?",(stable,)) if stable else ("session_id=? AND device_key=?",(sid,key))
-    rows=db.execute(f"""SELECT timestamp,battery_pct,decoder FROM battery_events WHERE {where}
+    level_column="verification_level" if "verification_level" in {r[1] for r in db.execute("PRAGMA table_info(battery_events)")} else "NULL"
+    rows=db.execute(f"""SELECT timestamp,battery_pct,decoder,{level_column},experimental,manufacturer,model_id
+                       FROM battery_events WHERE {where}
                        AND timestamp BETWEEN ? AND ? AND battery_pct IS NOT NULL AND percentage_source='reported'
-                       AND experimental=0 ORDER BY timestamp DESC,id DESC LIMIT 2000""",
+                       ORDER BY timestamp DESC,id DESC LIMIT 2000""",
                     (*args,now-90*DAY,now)).fetchall()
     rows=list(reversed(rows))
     if not rows:
@@ -26,9 +32,11 @@ def analyze(db,stable,key,sid,now):
     # replacement event. A jump is evidence of a possible replacement only.
     decoder=rows[-1][2]
     segment=[]
-    for ts,pct,source in rows:
-        if source!=decoder:
+    for ts,pct,source,level,experimental,manufacturer,model_id in rows:
+        level=level or historical_level(source,experimental,manufacturer,model_id,True)
+        if source!=decoder or level not in ("capture_verified","upstream_verified"):
             segment=[]
+            result["replacement_at"]=None
             continue
         if segment and pct-segment[-1][1]>=20 and ts>segment[-1][0]:
             result["replacement_at"]=ts

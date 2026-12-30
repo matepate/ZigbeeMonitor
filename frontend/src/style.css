@@ -169,3 +169,5 @@
 .monitor-battery-chart{max-width:760px;margin:16px 0}
 .monitor-battery-chart svg{width:100%;height:auto;display:block}
 .monitor-detail .graph-button,.monitor-device-table .graph-button{margin:2px}
+
+.verification-tag{margin-top:4px}.verification-capture_verified{background:#173d35;color:#72d7b6}.verification-upstream_verified{background:#1d354b;color:#9bc9ef}.verification-experimental{background:#46391e;color:#e5c27b}

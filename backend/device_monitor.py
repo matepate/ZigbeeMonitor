@@ -169,6 +169,7 @@ def activity_view(db,session,rules,now):
             if r["last_tx"] is not None and r["last_tx"]<=as_of:
                 latest[net]=max(latest.get(net,0),r["last_tx"])
     for r in rows:
+        battery_history.fill_verification(r)
         battery_history.apply_voltage_selection(r,as_of)
         key=r["device_key"]
         net=r["network_id"]

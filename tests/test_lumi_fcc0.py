@@ -46,7 +46,7 @@ class CapturePayloads(unittest.TestCase):
             with self.subTest(payload=report["payload"]):
                 self.assertEqual(r.decode(fcc0(report), META), [
                     {"decoder": NAME, "source_cluster": 0xfcc0, "source_attribute": 0xf7,
-                     "battery_voltage_mv": report["expected_mv"], "experimental": False,
+                     "battery_voltage_mv": report["expected_mv"], "experimental": False, "verification_level": "capture_verified",
                      "voltage_preference_seconds": HOLD}])
 
     def test_strict_fingerprint_and_bad_frames(self):
@@ -149,6 +149,7 @@ class SourcePreference(unittest.TestCase):
         self.assertEqual(row["voltage_decoder"], decoder)
         self.assertEqual(row["battery_voltage_at"], timestamp)
         self.assertEqual(row["voltage_source_status"], status)
+        self.assertEqual(row["voltage_verification_level"], "capture_verified" if decoder==NAME else "upstream_verified")
 
     def test_preference_fallback_recovery_and_history(self):
         t = self.t
