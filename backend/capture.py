@@ -226,7 +226,7 @@ def run_locked(args: argparse.Namespace, policy: dict, recording: bool, managed_
         whsniff_cmd = ([] if args.no_sudo else ["sudo", "-n"]) + [whsniff, "-c", str(args.channel)]
         tshark_cmd = [tshark, "-n", "-l", "-r", "-", "-T", "ek"]
         if decoder_registry.requires_raw_ek:
-            # Required for legacy Xiaomi binary character strings / FF02.
+            # Required for legacy Xiaomi binary attributes and Tuya EF00 PDU fallback.
             # Raw EK stays in-process unless sensitive diagnostics are enabled.
             tshark_cmd.append("-x")
         log("Starting capture pipeline:")

@@ -315,11 +315,46 @@ def tuya_values(data):
         dp,kind=data[i:i+2]
         size=int.from_bytes(data[i+2:i+4],"big")
         i+=4
-        if not size or i+size>len(data) or dp in result:
+        if not size or i+size>len(data) or dp in result or kind not in range(6):
+            return None
+        if kind in (1,2,4) and size!={1:1,2:4,4:1}[kind]:
+            return None
+        if kind==5 and size not in (1,2,4):
+            return None
+        if kind==1 and data[i] not in (0,1):
             return None
         result[dp]=(kind,data[i:i+size])
         i+=size
     return result
+
+
+def tuya_payload(f,r):
+    """Use only the complete decoded EF00 command body or lossless ZCL PDU.
+
+    Both sources must agree when present. Never scan a frame for a DP marker
+    or attempt to interpret encrypted radio bytes as a datapoint.
+    """
+    candidates=[]
+    body=field_values(f,r["field"])
+    if body:
+        candidates.append(single(f,r["field"],hex_bytes))
+    if r.get("raw_zcl",False) and field_values(f,"zbee_zcl_raw"):
+        pdu=single(f,"zbee_zcl_raw",hex_bytes)
+        if not pdu or len(pdu)<9:
+            return None
+        fc=pdu[0]
+        if fc&3!=1 or not fc&8 or fc&0xe0:
+            return None
+        i=3 if fc&4 else 1
+        if len(pdu)<i+8 or pdu[i+1] not in r["commands"]:
+            return None
+        command=f.integer("zbee_zcl.cs.cmd.id","zbee_zcl.cmd.id")
+        if pdu[i+1]!=command:
+            return None
+        candidates.append(pdu[i+2:])
+    if not candidates or None in candidates or len(set(candidates))!=1:
+        return None
+    return candidates[0]
 
 
 OUTPUTS={"battery_pct","battery_voltage_mv","battery_state","battery_low"}
@@ -362,10 +397,11 @@ def validate_definitions(raw):
         for k in ("enabled","experimental","raw_zcl","voltage_curve_clamp","firmware_independent"):
             if k in r and type(r[k]) is not bool:
                 raise ValueError(f"{r['name']}: {k} must be boolean")
-        if r.get("raw_zcl",False) and (r["kind"] not in ("xiaomi_tagged","xiaomi_struct")
+        if r.get("raw_zcl",False) and (r["kind"] not in ("xiaomi_tagged","xiaomi_struct","tuya")
                 or (r["kind"]=="xiaomi_tagged" and r.get("field")!="zbee_zcl.attr.ostr")
-                or (r["kind"]=="xiaomi_struct" and r.get("field")!="zbee_zcl_raw")):
-            raise ValueError("raw_zcl requires a Xiaomi octet-string or ZCL structure decoder")
+                or (r["kind"]=="xiaomi_struct" and r.get("field")!="zbee_zcl_raw")
+                or (r["kind"]=="tuya" and r.get("field")!="data.data")):
+            raise ValueError("raw_zcl requires a Xiaomi octet-string/structure or Tuya command-body decoder")
         if "firmware_independent" in r and (
                 r["kind"]!="standard_scale" or r["firmware_independent"] is not True
                 or any(k in r for k in ("firmware","software_build_id",*VERSION_BOUNDS))):
@@ -477,12 +513,13 @@ def decode_custom(f,cluster,r):
     if r["cluster"]!=cluster:
         return None
     if kind=="tuya":
-        if f.integer("zbee_zcl.type")!=1 or f.flag("zbee_zcl.dir") is not True:
+        if single(f,"zbee_zcl.type")!=1 or single(f,"zbee_zcl.dir",lambda v: {"true":1,"false":0,"1":1,"0":0}.get(str(v).lower()))!=1:
             return None
-        command=f.integer("zbee_zcl.cs.cmd.id","zbee_zcl.cmd.id")
-        if command not in r["commands"]:
+        commands={number(v) for name in ("zbee_zcl.cs.cmd.id","zbee_zcl.cmd.id") for v in field_values(f,name)}
+        if len(commands)!=1 or next(iter(commands)) not in r["commands"]:
             return None
-        data=single(f,r["field"],hex_bytes)
+        command=next(iter(commands))
+        data=tuya_payload(f,r)
         dps=tuya_values(data) if data else None
         item=dps.get(r["datapoint"]) if dps else None
         if not item or item[0]!=r["dp_type"] or len(item[1])!={1:1,2:4,4:1}[item[0]]:
@@ -532,6 +569,7 @@ def decode_custom(f,cluster,r):
         e["voltage_preference_seconds"]=r["voltage_preference_seconds"]
     if kind=="tuya":
         e["source_datapoint"]=r["datapoint"]
+        e["source_command"]=command
     if output=="battery_pct":
         e["percentage_source"]="reported"
     if "voltage_curve" in r:

@@ -189,7 +189,7 @@ def activity_measurements(snapshot,cfg):
             add_device("battery_pct",device["battery_pct"],limit,
                 min(100,limit+cfg["device_monitoring"]["battery_recovery_margin_pct"]),reason,"low",device["battery_pct_at"])
         if device.get("battery_low_at") is not None:
-            reason=None if activity.get("status")=="monitoring" and device.get("battery_low_fresh") else "No current valid IAS battery flag"
+            reason=None if activity.get("status")=="monitoring" and device.get("battery_low_fresh") else "No current valid battery low flag (IAS or configured)"
             add_device("ias_battery_low",device.get("battery_low"),1,0,reason,observed_at=device.get("battery_low_at"))
         if device.get("stable_key") and device["battery_powered"]:
             critical=device.get("battery_critical_threshold_pct")

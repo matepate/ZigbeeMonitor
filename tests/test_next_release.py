@@ -81,6 +81,7 @@ class Decoders(unittest.TestCase):
             cluster=0xef00,field="data.data",datapoint=4,dp_type=2,commands=[2],output="battery_pct",raw_min=0,raw_max=100)
         r=registry(d)
         f=frame(0xef00,**{"zbee_zcl.type":1,"zbee_zcl.cs.cmd.id":2,"data.data":"00010402000400000051"})
+        f.pop("zbee_zcl.cmd.id")  # cluster-specific commands have their own ID
         meta={"manufacturer":"_TZE200_test","model_id":"TS0601"}
         self.assertEqual(r.decode(f,meta)[0]["battery_pct"],81)
         self.assertEqual(r.decode(f,{"manufacturer":"_TZE200_other","model_id":"TS0601"}),[])
