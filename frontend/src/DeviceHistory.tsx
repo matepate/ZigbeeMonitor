@@ -1,3 +1,5 @@
+import {SESSION_RANGES,refreshInterval} from "./historyRanges";
+import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactECharts from "echarts-for-react";
 
@@ -77,6 +79,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
   const [eventFilter,setEventFilter]=useState<Kind|"all">("all");
   const [result,setResult]=useState<{key:string;data:History}|null>(null);
   const [error,setError]=useState(""),[catalogError,setCatalogError]=useState("");
+  const [rangeRevision,setRangeRevision]=useState(0);
   const [chartRevision,setChartRevision]=useState(0);
   const sid=session||liveSessionId;
   // Open a history directly from any current topology/message detail view.
@@ -132,10 +135,10 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
         const h:History=await r.json();
         if(alive){setResult({key:query,data:h});setError("");}
       }catch(e){if(alive)setError(e instanceof Error?e.message:"Cannot load device history");}
-      finally{if(alive&&(!session||session===liveSessionId))timer=window.setTimeout(load,15000);}
+      finally{const interval=refreshInterval(seconds,15000);if(alive&&interval!==null&&(!session||session===liveSessionId))timer=window.setTimeout(load,interval);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,query,device,session,liveSessionId]);
+  },[api,query,device,session,liveSessionId,rangeRevision]);
 
   const effectivePeer=peer??data?.peers[0]?.address;
   const peerInfo=data?.peers.find(p=>p.address===effectivePeer);
@@ -180,11 +183,12 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
   const peerChoices=data?.peers||[];
 
   return <section className="panel communication-panel device-history" id="device-history">
-    <div className="panel-head"><h2>Device link &amp; routing history</h2><p>Directional link quality, physical peers and observed routing changes · refreshes every 15 seconds for the latest session</p></div>
+    <div className="panel-head"><h2>Device link &amp; routing history</h2><p>Directional link quality, physical peers and observed routing changes · selected capture session; long ranges use manual refresh</p></div>
     <div className="communication-controls">
       <label className="communication-grow">Capture session<select aria-label="History capture session" value={session} onChange={e=>{setSession(Number(e.target.value));setDevice("");setPeer(undefined);setResult(null);setChartRevision(v=>v+1);}}><option value={0}>Latest capture</option>{sessions.map(s=><option key={s.id} value={s.id}>{sessionName(s)}</option>)}</select></label>
       <label className="communication-grow">Device<select aria-label="History device" value={device} onChange={e=>{setDevice(e.target.value);setPeer(undefined);setChartRevision(v=>v+1);}}>{!device&&<option value="">Select a device</option>}{device&&!choices.some(d=>d.device_key===device)&&<option value={device}>{device}</option>}{choices.map(d=><option key={d.device_key} value={d.device_key}>{optionLabel(d)}</option>)}</select></label>
-      <label>Time range<select aria-label="History time range" value={seconds} onChange={e=>{setSeconds(Number(e.target.value));setChartRevision(v=>v+1);}}>{[[900,"Last 15 minutes"],[3600,"Last hour"],[21600,"Last 6 hours"],[86400,"Last 24 hours"],[0,"Entire session"]].map(([n,s])=><option key={n} value={n}>{s}</option>)}</select></label>
+      <label>Time range<select aria-label="History time range" value={seconds} onChange={e=>{setSeconds(Number(e.target.value));setChartRevision(v=>v+1);}}>{SESSION_RANGES.map(([n,label])=><option key={n} value={n}>{label}</option>)}</select></label>
+      <button className="graph-button" onClick={()=>setRangeRevision(v=>v+1)}>Refresh range</button>{refreshInterval(seconds,15000)===null&&<span className="graph-limit-note">Long range: manual refresh</span>}
       <button className="graph-button" onClick={()=>setChartRevision(v=>v+1)}>Reset zoom</button>
     </div>
     {(catalogError||error)&&<div className="alert" role="status">{catalogError||error}{data?" · Showing last successful update.":""}</div>}
@@ -216,11 +220,11 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
       <div className="history-change-summary">{kinds.map((k,i)=><div key={k}><i style={{background:colors[i]}}/><span>{titles[k]}</span><b>{fmt(data.route_changes[k])}</b><small>{fmt(data.flow_baselines[k])} observed flows</small></div>)}</div>
       <div className="history-chart-card"><div className="history-card-head"><h3>Change frequency</h3><span>New next hops, last hops and advertised paths per bucket</span></div><HistoryChart key={"changes"+chartRevision} option={changesChart} height={250}/></div>
       <div className="graph-list-head"><h3>Change event timeline</h3><span>{events.length} displayed · {fmt(data.event_count)} changes total · latest 400 overall</span></div>
-      <div className="table-wrap graph-connections history-events"><table><thead><tr><th>Observed at</th><th>Evidence</th><th>Logical flow</th><th>Previous</th><th>New</th><th>Previous seen</th></tr></thead><tbody>
-        {events.map((e,i)=><tr key={e.timestamp+":"+i}><td>{date(e.timestamp)}</td><td>{titles[e.kind]}</td><td>{nodeLabel(e.source)} → {nodeLabel(e.destination)}</td><td>{path(e.previous)}</td><td><strong>{path(e.current)}</strong></td><td>{date(e.previous_seen)}</td></tr>)}
+      <div className="table-wrap graph-connections history-events"><SortableTable><thead><tr><th>Observed at</th><th>Evidence</th><th>Logical flow</th><th>Previous</th><th>New</th><th>Previous seen</th></tr></thead><tbody>
+        {events.map((e,i)=><tr key={e.timestamp+":"+i}><td data-sort-value={e.timestamp}>{date(e.timestamp)}</td><td data-sort-value={titles[e.kind]}>{titles[e.kind]}</td><td data-sort-value={nodeLabel(e.source)+" → "+nodeLabel(e.destination)}>{nodeLabel(e.source)} → {nodeLabel(e.destination)}</td><td data-sort-value={path(e.previous)}>{path(e.previous)}</td><td data-sort-value={path(e.current)}><strong>{path(e.current)}</strong></td><td data-sort-value={e.previous_seen}>{date(e.previous_seen)}</td></tr>)}
         {!events.length&&<tr><td className="empty" colSpan={6}>No matching transitions observed. Initial observations establish a baseline, not a change.</td></tr>}
-      </tbody></table></div>
-      <details className="history-records"><summary>Route Record observations ({fmt(data.route_record_count)})</summary><div className="table-wrap graph-connections"><table><thead><tr><th>Observed</th><th>Intended destination</th><th>Recorded prefix</th><th>Coverage</th></tr></thead><tbody>{data.route_records.map((r,i)=><tr key={r.timestamp+":"+i}><td>{date(r.timestamp)}</td><td>{nodeLabel(r.destination)}</td><td>{path(r.path)}</td><td>{r.reaches_destination?"Includes final hop":"Partial prefix"}</td></tr>)}{!data.route_records.length&&<tr><td colSpan={4} className="empty">No decoded Route Records for this device.</td></tr>}</tbody></table></div></details>
+      </tbody></SortableTable></div>
+      <details className="history-records"><summary>Route Record observations ({fmt(data.route_record_count)})</summary><div className="table-wrap graph-connections"><SortableTable><thead><tr><th>Observed</th><th>Intended destination</th><th>Recorded prefix</th><th>Coverage</th></tr></thead><tbody>{data.route_records.map((r,i)=><tr key={r.timestamp+":"+i}><td data-sort-value={r.timestamp}>{date(r.timestamp)}</td><td data-sort-value={nodeLabel(r.destination)}>{nodeLabel(r.destination)}</td><td data-sort-value={path(r.path)}>{path(r.path)}</td><td data-sort-value={r.reaches_destination}>{r.reaches_destination?"Includes final hop":"Partial prefix"}</td></tr>)}{!data.route_records.length&&<tr><td colSpan={4} className="empty">No decoded Route Records for this device.</td></tr>}</tbody></SortableTable></div></details>
       <div className="footnote">Reported LQI comes from the receiving device’s neighbor table; reported cost prefers the receiver’s incoming cost, falling back to the sender’s outgoing cost within the bucket. Sniffer LQI measures reception at the sniffer only. Each bucket uses the latest report per reporter and mean captured sniffer LQI, with no interpolation or carry-forward. A hop change compares consecutive observations of the same network-scoped logical source/destination and direction within this session and window; it is not proof of a routing-table update, parent change or failed link. Route Record prefixes are separate observations, not detected route changes. Captures are never merged across sessions; short addresses can be reassigned. No new Zigbee traffic is sent.</div>
     </>}
   </section>;

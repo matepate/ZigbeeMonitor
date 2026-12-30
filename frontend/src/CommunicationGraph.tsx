@@ -1,3 +1,5 @@
+import {SESSION_RANGES,refreshInterval} from "./historyRanges";
+import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
 import ReactECharts from "echarts-for-react";
 
@@ -48,6 +50,7 @@ function positions(nodes:Node[], focus:string) {
 }
 
 function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:number;onOpenDevice:(key:string)=>void}) {
+  const [rangeRevision,setRangeRevision]=useState(0);
   const [windowSeconds,setWindowSeconds]=useState(300);
   const [network,setNetwork]=useState("");
   const [focus,setFocus]=useState("");
@@ -81,10 +84,10 @@ function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:
         const result:Graph=await response.json();
         if(alive){setLatest({key,result});setError("");}
       }catch(e){if(alive)setError(e instanceof Error?e.message:"Unable to load communication graph");}
-      finally{if(alive)timer=window.setTimeout(load,5000);}
+      finally{const interval=refreshInterval(windowSeconds,5000);if(alive&&interval!==null)timer=window.setTimeout(load,interval);}
     };
     void load(); return()=>{alive=false;controller.abort();window.clearTimeout(timer);};
-  },[api,key,params]);
+  },[api,key,params,rangeRevision]);
 
   const graphNodes=useMemo(()=>new Map((current?.nodes||[]).map(n=>[n.id,n])),[current]);
   const selected=current?.links.find(l=>l.id===selectedId)||current?.links[0];
@@ -146,7 +149,8 @@ function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:
   return <section className="panel communication-panel" id="communication-graph">
     <div className="panel-head"><h2>Device communication graph</h2><p>Observed directional frame exchanges · updated every five seconds</p></div>
     <div className="communication-controls">
-      <label>Time range<select aria-label="Graph time range" value={windowSeconds} onChange={e=>{setWindowSeconds(Number(e.target.value));setSelectedId("");}}><option value={60}>Last 60 seconds</option><option value={300}>Last 5 minutes</option><option value={900}>Last 15 minutes</option><option value={3600}>Last hour</option><option value={0}>Entire session</option></select></label>
+      <label>Time range<select aria-label="Graph time range" value={windowSeconds} onChange={e=>{setWindowSeconds(Number(e.target.value));setSelectedId("");}}>{SESSION_RANGES.map(([n,label])=><option key={n} value={n}>{label}</option>)}</select></label>
+      <button className="graph-button" onClick={()=>setRangeRevision(v=>v+1)}>Refresh range</button>{refreshInterval(windowSeconds,5000)===null&&<span className="graph-limit-note">Long range: manual refresh</span>}
       <label>Network<select aria-label="Graph network" value={network} onChange={e=>changeNetwork(e.target.value)}><option value="">All resolved networks</option>{missingNetwork&&<option value={network}>{network} (not in window)</option>}{(options?.networks||[]).map(n=><option key={n.id} value={n.id}>{networkLabel(n)}</option>)}</select></label>
       <label className="communication-grow">Focus endpoint<select aria-label="Graph focus endpoint" value={focus} onChange={e=>changeFocus(e.target.value)}><option value="">All endpoints</option>{missingDevice&&<option value={focus}>{focus} (not in window)</option>}{deviceOptions.map(n=><option key={n.id} value={n.id}>{nodeLabel(n)}</option>)}</select></label>
       <label className="communication-grow">Message type<select aria-label="Graph message type" value={message} onChange={e=>{setMessage(e.target.value);setSelectedId("");}}><option value="">All message types</option>{missingMessage&&<option value={message}>{message} (not in window)</option>}{(options?.message_types||[]).map(m=><option key={m.name} value={m.name}>{m.name} ({fmt(m.packet_count)})</option>)}</select></label>
@@ -183,9 +187,9 @@ function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:
           </aside>
         </div>
         <div className="graph-list-head"><h3>Observed connections</h3><span>{fmt(current.links.length)} directional links · select a row for message details</span></div>
-        <div className="table-wrap graph-connections"><table><thead><tr><th>Source</th><th>Destination</th><th>Network</th><th>Dominant message</th><th>Frames</th><th>Last seen</th></tr></thead><tbody>
-          {current.links.map(l=>{const s=graphNodes.get(l.source),t=graphNodes.get(l.target);return <tr key={l.id} className={selected?.id===l.id?"graph-selected":""}><td><button className="device-link graph-row-button" aria-label={`Inspect ${s?.name||l.source} to ${t?.name||l.target}`} onClick={()=>setSelectedId(l.id)}>{s?.name||l.source}</button><small className="subline mono">{s?hex(s.address):"—"}</small></td><td>{t?.name||l.target}<small className="subline mono">{t?hex(t.address):"—"}</small></td><td>{s?hex(s.pan_id):"—"}</td><td>{l.top_message_type}</td><td><strong>{fmt(l.packet_count)}</strong></td><td>{clock(l.last_seen)}</td></tr>;})}
-        </tbody></table></div>
+        <div className="table-wrap graph-connections"><SortableTable><thead><tr><th>Source</th><th>Destination</th><th>Network</th><th>Dominant message</th><th>Frames</th><th>Last seen</th></tr></thead><tbody>
+          {current.links.map(l=>{const s=graphNodes.get(l.source),t=graphNodes.get(l.target);return <tr key={l.id} className={selected?.id===l.id?"graph-selected":""}><td data-sort-value={s?.name||l.source}><button className="device-link graph-row-button" aria-label={`Inspect ${s?.name||l.source} to ${t?.name||l.target}`} onClick={()=>setSelectedId(l.id)}>{s?.name||l.source}</button><small className="subline mono">{s?hex(s.address):"—"}</small></td><td data-sort-value={t?.name||l.target}>{t?.name||l.target}<small className="subline mono">{t?hex(t.address):"—"}</small></td><td data-sort-value={s?.pan_id}>{s?hex(s.pan_id):"—"}</td><td data-sort-value={l.top_message_type}>{l.top_message_type}</td><td data-sort-value={l.packet_count}><strong>{fmt(l.packet_count)}</strong></td><td data-sort-value={l.last_seen}>{clock(l.last_seen)}</td></tr>;})}
+        </tbody></SortableTable></div>
       </>}
       <div className="footnote">{fmt(current.attributed_packets)} of {fmt(current.window_packets)} captured frames had usable, distinct, same-layer endpoints, including {fmt(current.broadcast_packets)} broadcasts. Unassigned frames include address-less ACKs, mixed-layer addresses and foreign or ambiguous networks. Links represent logical NWK source → destination (or MAC source → destination for MAC-only frames), not physical routing hops, confirmed delivery, or unique application messages. Retries and forwarded observations may repeat.</div>
     </>}

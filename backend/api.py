@@ -31,6 +31,7 @@ if __package__:
     from .device_history import device_history, history_devices, parse_device_key
     from .network_health import network_health
     from .airtime_history import frame_airtime_ms
+    from .traffic_history import traffic_history, MAX_WINDOW_SECONDS
     from .alerts import AlertStore, AlertMonitor, read_config
     from .device_monitor import read_activity, KEY
     from .battery_history import history as battery_history
@@ -45,6 +46,7 @@ else:
     from device_history import device_history, history_devices, parse_device_key
     from network_health import network_health
     from airtime_history import frame_airtime_ms
+    from traffic_history import traffic_history, MAX_WINDOW_SECONDS
     from alerts import AlertStore, AlertMonitor, read_config
     from device_monitor import read_activity, KEY
     from battery_history import history as battery_history
@@ -295,6 +297,11 @@ class DashboardRepository:
             return {"session_id": session["id"] if session else None, "window_seconds": window_seconds,
                     "window_start": start, "window_end": end, **result}
 
+    def traffic_history(self, window_seconds: int = 3600, channel: int | None = None) -> dict:
+        with closing(open_db(self.db_path)) as db:
+            db.execute("BEGIN")
+            return traffic_history(db,window_seconds,channel,time.time())
+
     def history_sessions(self, limit: int = 100) -> list[dict]:
         with closing(open_db(self.db_path)) as db:
             return [dict(r) for r in db.execute(f"SELECT id,started_at,ended_at,channel,{retained_column(db)} FROM capture_sessions ORDER BY id DESC LIMIT ?",(limit,))]
@@ -540,11 +547,11 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
 
     @app.get("/api/device-messages")
     def device_messages(device_key: str = Query(..., min_length=1, max_length=128),
-                        window_seconds: int = Query(300, ge=0, le=86400)):
+                        window_seconds: int = Query(300, ge=0, le=MAX_WINDOW_SECONDS)):
         return repo.device_messages(device_key, window_seconds)
 
     @app.get("/api/communication")
-    def communication(window_seconds: int = Query(300, ge=0, le=86400),
+    def communication(window_seconds: int = Query(300, ge=0, le=MAX_WINDOW_SECONDS),
                       network_id: str | None = Query(None, max_length=128),
                       focus: str | None = Query(None, max_length=128),
                       message_type: str | None = Query(None, max_length=256),
@@ -555,7 +562,7 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
                                   include_broadcasts, min_packets, max_links)
 
     @app.get("/api/topology")
-    def topology(window_seconds: int = Query(900,ge=0,le=86400),
+    def topology(window_seconds: int = Query(900,ge=0,le=MAX_WINDOW_SECONDS),
                  network_id: str | None = Query(None,max_length=128),
                  focus: str | None = Query(None,max_length=128),
                  evidence: str = Query("all",pattern="^(all|observed|reported)$"),
@@ -571,6 +578,11 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
         return repo.topology(window_seconds,network_id,focus,evidence,max_links,
                              types,device_match,quality_mode,quality_band,per_network)
 
+    @app.get("/api/traffic-history")
+    def traffic_history_endpoint(window_seconds: int = Query(3600,ge=60,le=MAX_WINDOW_SECONDS),
+                                 channel: int | None = Query(None,ge=11,le=26)):
+        return repo.traffic_history(window_seconds,channel)
+
     @app.get("/api/history/sessions")
     def history_sessions(limit: int = Query(100,ge=1,le=500)):
         return repo.history_sessions(limit)
@@ -581,14 +593,14 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
 
     @app.get("/api/device-history")
     def device_history_endpoint(device_key: str = Query(...,min_length=1,max_length=128),
-                                window_seconds: int = Query(3600,ge=0,le=86400),
+                                window_seconds: int = Query(3600,ge=0,le=MAX_WINDOW_SECONDS),
                                 session_id: int | None = Query(None,ge=1),
                                 peer_address: int | None = Query(None,ge=0,le=65527),
                                 max_peers: int = Query(12,ge=1,le=30)):
         return repo.device_history(device_key,window_seconds,session_id,peer_address,max_peers)
 
     @app.get("/api/network-health")
-    def network_health_endpoint(window_seconds: int = Query(900,ge=0,le=86400),
+    def network_health_endpoint(window_seconds: int = Query(900,ge=0,le=MAX_WINDOW_SECONDS),
                                 session_id: int | None = Query(None,ge=1),
                                 quality_mode: str = Query("auto",pattern="^(auto|cost|neighbor_lqi)$"),
                                 change_threshold: int = Query(3,ge=1,le=10000),
@@ -620,7 +632,11 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
         return result
 
     @app.get("/api/battery-history")
-    def device_battery_history(device_key: str, session_id: int | None = None, limit: int = Query(500,ge=1,le=5000)):
+    def device_battery_history(device_key: str, session_id: int | None = None,
+                               limit: int = Query(500,ge=1,le=5000),
+                               window_seconds: int = Query(0,ge=0,le=MAX_WINDOW_SECONDS)):
+        end=time.time()
+        start=end-window_seconds if window_seconds else None
         if not KEY.fullmatch(device_key):
             raise HTTPException(422,"Expected EPID:IEEE or EPID:PAN:NWK")
         if not repo.db_path.exists():
@@ -631,8 +647,9 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
             if session_id is None:
                 row=db.execute("SELECT MAX(id) FROM capture_sessions").fetchone()
                 session_id=row[0]
-            events=battery_history(db,device_key,session_id,limit)
-        return {"device_key":device_key,"events":events}
+            events=battery_history(db,device_key,session_id,limit+1,start=start,end=end if window_seconds else None)
+        return {"device_key":device_key,"events":events[-limit:],"truncated":len(events)>limit,
+                "window_start":start,"window_end":end,"window_seconds":window_seconds}
 
     @app.get("/api/alerts")
     def alerts(limit: int = Query(100,ge=1,le=500)):

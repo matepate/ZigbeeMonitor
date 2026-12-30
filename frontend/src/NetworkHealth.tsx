@@ -1,3 +1,5 @@
+import {SESSION_RANGES,refreshInterval} from "./historyRanges";
+import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
 import HealthTrend, { type Timeline } from "./HealthTrend";
 
@@ -40,11 +42,11 @@ const compare=(s:Sort,a:Device,b:Device)=>{
 
 function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSessionId?:number;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
   const [session,setSession]=useState(0),[sessions,setSessions]=useState<Session[]>([]);
+  const [rangeRevision,setRangeRevision]=useState(0);
   const [seconds,setSeconds]=useState(900),[network,setNetwork]=useState("");
   const [quality,setQuality]=useState<QualityMode>("auto"),[changes,setChanges]=useState(3),[retryRate,setRetryRate]=useState(10),[minFrames,setMinFrames]=useState(20);
   const [filter,setFilter]=useState<Filter>("all"),[sort,setSort]=useState<Sort>("attention"),[search,setSearch]=useState("");
   const [latest,setLatest]=useState<{key:string;data:Result}|null>(null),[error,setError]=useState(""),[catalogError,setCatalogError]=useState("");
-  const [page,setPage]=useState(0);
   const [primary,setPrimary]=useState(""),[secondary,setSecondary]=useState(""),[bin,setBin]=useState(0);
   const sid=session||liveSessionId;
   const chooseNetwork=(key:string)=>{setNetwork(key);setPrimary("");setSecondary("");};
@@ -78,10 +80,10 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
         const result:Result=await r.json();
         if(alive){setLatest({key:query,data:result});setError("");}
       }catch(e){if(alive)setError(e instanceof Error?e.message:"Unable to load health overview.");}
-      finally{if(alive&&(!session||session===liveSessionId))timer=window.setTimeout(load,15000);}
+      finally{const interval=refreshInterval(seconds,15000);if(alive&&interval!==null&&(!session||session===liveSessionId))timer=window.setTimeout(load,interval);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,query,session,liveSessionId]);
+  },[api,query,session,liveSessionId,rangeRevision]);
   const stats=network?data?.networks.find(n=>n.id===network):data?.summary;
   const labels=useMemo(()=>new Map((data?.networks||[]).map(n=>[n.id,n.name])),[data]);
   const rows=useMemo(()=>{
@@ -91,8 +93,6 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
       (!term||`${d.name} ${d.device_key} ${labels.get(d.network_id)||""} ${typeName(d.device_type)}`.toLowerCase().includes(term)))
       .sort((a,b)=>compare(sort,a,b)||a.name.localeCompare(b.name)||a.device_key.localeCompare(b.device_key));
   },[data,network,filter,sort,search,labels]);
-  useEffect(()=>setPage(0),[query,network,filter,sort,search]);
-  const pages=Math.max(1,Math.ceil(rows.length/30)),activePage=Math.min(page,pages-1);
   const open=(d:Device,peer?:number)=>onOpenHistory(d.device_key,peer,seconds,session||undefined);
   const reset=()=>{setSession(0);setSeconds(900);chooseNetwork("");setBin(0);setQuality("auto");setChanges(3);setRetryRate(10);setMinFrames(20);setFilter("all");setSort("attention");setSearch("");};
   return <section className="panel communication-panel network-health" id="network-health">
@@ -100,7 +100,8 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
     <div className="communication-controls">
       <label className="communication-grow">Capture session<select aria-label="Health capture session" value={session} onChange={e=>{setSession(Number(e.target.value));chooseNetwork("");}}><option value={0}>Latest capture</option>{sessions.map(s=><option value={s.id} key={s.id}>{sessionName(s)}</option>)}</select></label>
       <label className="communication-grow">Network<select aria-label="Health network" value={network} onChange={e=>chooseNetwork(e.target.value)}><option value="">All coordinators</option>{network&&!options.some(n=>n.id===network)&&<option value={network}>{network}</option>}{options.map(n=><option value={n.id} key={n.id}>{n.name} · PAN {hex(n.pan_id)}</option>)}</select></label>
-      <label>Time range<select aria-label="Health time range" value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>{[[900,"Last 15 minutes"],[3600,"Last hour"],[21600,"Last 6 hours"],[86400,"Last 24 hours"],[0,"Entire session"]].map(([n,s])=><option value={n} key={n}>{s}</option>)}</select></label>
+      <label>Time range<select aria-label="Health time range" value={seconds} onChange={e=>setSeconds(Number(e.target.value))}>{SESSION_RANGES.map(([n,label])=><option key={n} value={n}>{label}</option>)}</select></label>
+      <button className="graph-button" onClick={()=>setRangeRevision(v=>v+1)}>Refresh range</button>{refreshInterval(seconds,15000)===null&&<span className="graph-limit-note">Long range: manual refresh</span>}
       <label>Quality evidence<select aria-label="Health quality metric" value={quality} onChange={e=>setQuality(e.target.value as QualityMode)}><option value="auto">Auto: reported LQI / cost</option><option value="neighbor_lqi">Reported neighbor LQI</option><option value="cost">Reported link cost</option></select></label>
     </div>
     <details className="health-thresholds">
@@ -143,19 +144,18 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
         <label>Show<select aria-label="Health device filter" value={filter} onChange={e=>setFilter(e.target.value as Filter)}><option value="all">All devices</option><option value="flagged">Needs attention</option><option value="poor_link">Poor reported links</option><option value="frequent_routes">Frequent route changes</option><option value="retransmissions">Elevated MAC repeats</option><option value="limited">Limited evidence</option></select></label>
         <label>Sort by<select aria-label="Health sort" value={sort} onChange={e=>setSort(e.target.value as Sort)}><option value="attention">Attention first</option><option value="quality">Poor link count</option><option value="routes">Routing changes</option><option value="retry_rate">Repeat rate (sample minimum first)</option><option value="retry_count">Repeat count</option><option value="name">Name</option></select></label>
       </div>
-      <div className="table-wrap health-table"><table><thead><tr><th>Device / coordinator</th><th>Status</th><th>Reported quality</th><th>Routing changes</th><th>Suspected MAC repeats</th><th>Sniffer LQI (TX)</th><th>History</th></tr></thead><tbody>
-        {rows.slice(activePage*30,(activePage+1)*30).map(d=><tr key={d.device_key}>
-          <td><strong className="health-device-name">{d.name}</strong><small className="subline">{labels.get(d.network_id)} · {hex(d.address)} · {typeName(d.device_type)}{d.type_conflict?" (conflict)":""}</small><small className="subline mono">{d.network_id}</small></td>
-          <td><span className={"health-tag "+d.status}>{d.status==="attention"?"Needs attention":d.status==="no_flags"?"No flags":"Limited evidence"}</span><div className="health-flags">{d.flags.map(f=><span className={"health-flag "+f} key={f}>{flagTitle[f]}</span>)}</div>{!Object.values(d.coverage).every(Boolean)&&<small className="subline">Missing / limited: {Object.entries(d.coverage).filter(([,v])=>!v).map(([k])=>k).join(", ")}</small>}</td>
-          <td>{d.worst_link?<><strong className={"health-"+d.worst_link.band}>{qName(d.worst_link)} {d.worst_link.value}{d.worst_link.partial?"*":""}</strong><small className="subline">with {d.worst_link.peer_name}</small><small className="subline">{d.poor_links} poor / {d.quality_links} measured{d.unknown_links?` · ${d.unknown_links} unknown`:""}</small></>:<><span className="health-muted">N/A</span><small className="subline">No usable reported quality</small></>}</td>
-          <td>{d.route_comparisons>0?<><strong className={d.flags.includes("frequent_routes")?"health-warn":""}>{fmt(d.hop_changes)} hop · {fmt(d.advertised_changes)} path</strong><small className="subline">{fmt(d.route_changes.outgoing_next_hop)} out · {fmt(d.route_changes.incoming_last_hop)} in · {fmt(d.route_changes.forwarded_next_hop)} relay</small><small className="subline">{fmt(d.route_comparisons)} flow comparisons</small></>:<><span className="health-muted">N/A</span><small className="subline">No repeated flow observation</small></>}</td>
-          <td>{d.retry_pct!=null?<><strong className={d.flags.includes("retransmissions")?"health-warn":""}>{d.retry_pct}%</strong><small className="subline">{fmt(d.suspected_retries)} / {fmt(d.retry_eligible)} eligible</small>{!d.coverage.retries&&<small className="subline">Below sample minimum</small>}{d.retry_top_peer&&<small className="subline">Most repeats: {d.retry_top_peer.name} ({d.retry_top_peer.count})</small>}</>:<><span className="health-muted">N/A</span><small className="subline">No eligible frames</small></>}<small className="subline">{fmt(d.observed_unicast_tx)} observed unicast TX</small></td>
-          <td>{d.mean_sniffer_tx_lqi!=null?<><strong>{d.mean_sniffer_tx_lqi}</strong><small className="subline">{fmt(d.sniffer_tx_samples)} samples</small></>:<span className="health-muted">N/A</span>}</td>
-          <td><button className="graph-button" aria-label={`Open history for ${d.name}`} onClick={()=>open(d,d.worst_link?.peer_address??d.retry_top_peer?.address)}>History</button><button className="graph-button health-trend-open" aria-label={`Open health trend for ${d.name}`} onClick={()=>{setPrimary(d.device_key);setSecondary("");document.getElementById("health-trends")?.scrollIntoView({behavior:"smooth",block:"start"});}}>Trend</button><small className="subline">{d.last_seen==null?"No observation":date(d.last_seen)}</small></td>
+      <div className="table-wrap health-table"><SortableTable pageSize={30} resetKey={query+"|"+network+"|"+filter+"|"+sort+"|"+search}><thead><tr><th>Device / coordinator</th><th>Status</th><th>Reported quality</th><th>Routing changes</th><th>Suspected MAC repeats</th><th>Sniffer LQI (TX)</th><th>History</th></tr></thead><tbody>
+        {rows.map(d=><tr key={d.device_key}>
+          <td data-sort-value={d.name}><strong className="health-device-name">{d.name}</strong><small className="subline">{labels.get(d.network_id)} · {hex(d.address)} · {typeName(d.device_type)}{d.type_conflict?" (conflict)":""}</small><small className="subline mono">{d.network_id}</small></td>
+          <td data-sort-value={d.status}><span className={"health-tag "+d.status}>{d.status==="attention"?"Needs attention":d.status==="no_flags"?"No flags":"Limited evidence"}</span><div className="health-flags">{d.flags.map(f=><span className={"health-flag "+f} key={f}>{flagTitle[f]}</span>)}</div>{!Object.values(d.coverage).every(Boolean)&&<small className="subline">Missing / limited: {Object.entries(d.coverage).filter(([,v])=>!v).map(([k])=>k).join(", ")}</small>}</td>
+          <td data-sort-value={d.worst_link?.band} data-sort-secondary={d.worst_link?.value}>{d.worst_link?<><strong className={"health-"+d.worst_link.band}>{qName(d.worst_link)} {d.worst_link.value}{d.worst_link.partial?"*":""}</strong><small className="subline">with {d.worst_link.peer_name}</small><small className="subline">{d.poor_links} poor / {d.quality_links} measured{d.unknown_links?` · ${d.unknown_links} unknown`:""}</small></>:<><span className="health-muted">N/A</span><small className="subline">No usable reported quality</small></>}</td>
+          <td data-sort-value={d.route_comparisons>0?d.hop_changes+d.advertised_changes:null}>{d.route_comparisons>0?<><strong className={d.flags.includes("frequent_routes")?"health-warn":""}>{fmt(d.hop_changes)} hop · {fmt(d.advertised_changes)} path</strong><small className="subline">{fmt(d.route_changes.outgoing_next_hop)} out · {fmt(d.route_changes.incoming_last_hop)} in · {fmt(d.route_changes.forwarded_next_hop)} relay</small><small className="subline">{fmt(d.route_comparisons)} flow comparisons</small></>:<><span className="health-muted">N/A</span><small className="subline">No repeated flow observation</small></>}</td>
+          <td data-sort-value={d.retry_pct}>{d.retry_pct!=null?<><strong className={d.flags.includes("retransmissions")?"health-warn":""}>{d.retry_pct}%</strong><small className="subline">{fmt(d.suspected_retries)} / {fmt(d.retry_eligible)} eligible</small>{!d.coverage.retries&&<small className="subline">Below sample minimum</small>}{d.retry_top_peer&&<small className="subline">Most repeats: {d.retry_top_peer.name} ({d.retry_top_peer.count})</small>}</>:<><span className="health-muted">N/A</span><small className="subline">No eligible frames</small></>}<small className="subline">{fmt(d.observed_unicast_tx)} observed unicast TX</small></td>
+          <td data-sort-value={d.mean_sniffer_tx_lqi}>{d.mean_sniffer_tx_lqi!=null?<><strong>{d.mean_sniffer_tx_lqi}</strong><small className="subline">{fmt(d.sniffer_tx_samples)} samples</small></>:<span className="health-muted">N/A</span>}</td>
+          <td data-sort-value={d.last_seen}><button className="graph-button" aria-label={`Open history for ${d.name}`} onClick={()=>open(d,d.worst_link?.peer_address??d.retry_top_peer?.address)}>History</button><button className="graph-button health-trend-open" aria-label={`Open health trend for ${d.name}`} onClick={()=>{setPrimary(d.device_key);setSecondary("");document.getElementById("health-trends")?.scrollIntoView({behavior:"smooth",block:"start"});}}>Trend</button><small className="subline">{d.last_seen==null?"No observation":date(d.last_seen)}</small></td>
         </tr>)}
         {!rows.length&&<tr><td className="empty" colSpan={7}>No devices match these filters.</td></tr>}
-      </tbody></table></div>
-      <div className="health-pagination"><span>{rows.length?`${activePage*30+1}–${Math.min(rows.length,(activePage+1)*30)} of ${rows.length}`:"0 devices"}</span><button className="graph-button" disabled={activePage===0} onClick={()=>setPage(activePage-1)}>Previous</button><button className="graph-button" disabled={activePage>=pages-1} onClick={()=>setPage(activePage+1)}>Next</button></div>
+      </tbody></SortableTable></div>
       <div className="footnote">Poor links are attributed to both participating devices; * indicates a single reported direction. A route transition is a change between consecutive observations of the same logical flow, not proof of an internal routing-table update. MAC repeats are estimated only from matching valid-FCS, sequence, frame type, length and directed unicast receiver within one second, without a different valid scoped transmission observed from that radio. They are attributed to the actual MAC sender; duplicate captures and checksum collisions can look like repeats. Rates use eligible captured frames only, not all attempts. Missing/low-sample evidence is not healthy or zero. Sniffer LQI measures reception at the sniffer and never raises a reported-link alert. No active probes are sent.</div>
     </>}
   </section>;

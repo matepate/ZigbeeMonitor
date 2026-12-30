@@ -244,6 +244,21 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(history(self.store.db,STABLE,None),[])
         self.assertEqual(self.row()["battery_low"],1)
 
+    def test_battery_history_relative_window_and_limit(self):
+        self.packet(self.now-2*86400,raw=160)
+        self.packet(self.now-600,raw=140)
+        self.packet(self.now-300,raw=120)
+        with TestClient(create_app(self.path,enable_alert_monitor=False)) as client:
+            params={"device_key":STABLE,"window_seconds":86400}
+            r=client.get("/api/battery-history",params=params).json()
+            self.assertEqual([e["battery_pct"] for e in r["events"]],[70,60])
+            self.assertFalse(r["truncated"])
+            r=client.get("/api/battery-history",params={**params,"limit":1}).json()
+            self.assertEqual([e["battery_pct"] for e in r["events"]],[60])
+            self.assertTrue(r["truncated"])
+            self.assertEqual(len(client.get("/api/battery-history",params={"device_key":STABLE}).json()["events"]),3)
+            self.assertEqual(client.get("/api/battery-history",params={**params,"window_seconds":2592001}).status_code,422)
+
     def test_analytics_and_replacement(self):
         for i in range(9):
             self.packet(self.now-(8-i)*86400-10,raw=160-i*4)

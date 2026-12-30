@@ -1,3 +1,4 @@
+import SortableTable from "./SortableTable";
 import { memo, useMemo, useState } from "react";
 import ReactECharts from "echarts-for-react";
 import { type ChannelPoint, type LabeledHealthSeries, type Exposure, type Metric, type Pair,
@@ -49,10 +50,10 @@ function HealthCorrelation({channels,selected,sampleMinimum}:{channels:ChannelPo
       <div className="health-trend-legend">{selected.map(s=><span key={s.id}><i style={{background:s.color}}/>{s.label}</span>)}</div>
       {plotCount>0?<div className="history-chart-host"><ReactECharts option={option} style={{width:"100%",height:310}} replaceMerge={["series"]} lazyUpdate/></div>:
         <div className="empty">No eligible paired buckets for this metric. Try a longer window or a coarser bucket size.</div>}
-      <div className="table-wrap health-correlation-table"><table><thead><tr><th>Coordinator / device</th><th>Health measure</th><th>Pearson r</th><th>Paired buckets</th><th>Below {threshold}%</th><th>At or above {threshold}%</th></tr></thead><tbody>
-        {rows.map(({s,metric:m,stats})=><tr key={s.id+":"+m}><td><span className="health-correlation-scope"><i style={{background:s.color}}/>{s.label}</span></td><td>{METRIC_LABELS[m]}</td>
-          <td>{stats.r==null?<><span className="health-muted">N/A</span><small className="subline">{stats.reason}</small></>:<strong>{stats.r>0?"+":""}{stats.r.toFixed(2)}</strong>}</td><td>{stats.n}</td><td>{group(stats.low)}</td><td>{group(stats.high)}</td></tr>)}
-      </tbody></table></div>
+      <div className="table-wrap health-correlation-table"><SortableTable><thead><tr><th>Coordinator / device</th><th>Health measure</th><th>Pearson r</th><th>Paired buckets</th><th>Below {threshold}%</th><th>At or above {threshold}%</th></tr></thead><tbody>
+        {rows.map(({s,metric:m,stats})=><tr key={s.id+":"+m}><td data-sort-value={s.label}><span className="health-correlation-scope"><i style={{background:s.color}}/>{s.label}</span></td><td data-sort-value={METRIC_LABELS[m]}>{METRIC_LABELS[m]}</td>
+          <td data-sort-value={stats.r}>{stats.r==null?<><span className="health-muted">N/A</span><small className="subline">{stats.reason}</small></>:<strong>{stats.r>0?"+":""}{stats.r.toFixed(2)}</strong>}</td><td data-sort-value={stats.n}>{stats.n}</td><td data-sort-value={stats.low.rate}>{group(stats.low)}</td><td data-sort-value={stats.high.rate}>{group(stats.high)}</td></tr>)}
+      </tbody></SortableTable></div>
     </div>:<div className="empty">Select a resolved network or device to compare health against channel airtime.</div>}
     <p className="footnote">Pearson r describes same-bucket linear association over the full selected time window (not the zoomed chart): +1 positive, −1 negative, 0 no linear association; requires at least {MIN_BUCKETS} paired buckets and variation in both axes. Repeats use ≥{sampleMinimum} eligible frames; route rates use ≥{minRoutes} comparable observations, not raw change counts. Below/above rates are weighted by their underlying denominators across included buckets. Partial intervals, missing lengths, empty capture buckets and estimated channel airtime above 100% are excluded from correlation. The threshold is your comparison split, not a standardized congestion limit. Repeats themselves occupy airtime, so correlation does not establish cause. Other traffic excludes only airtime reliably attributed to the selected scope; unresolved traffic may still belong to it.</p>
   </section>;

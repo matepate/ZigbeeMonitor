@@ -338,7 +338,7 @@ def update_battery(db,sid,key,source,packet):
         persist(db,row)
 
 
-def history(db,key,session_id,limit=500):
+def history(db,key,session_id,limit=500,*,start=None,end=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='battery_events'").fetchone():
         return []
     if key.count(":")==1:
@@ -347,6 +347,12 @@ def history(db,key,session_id,limit=500):
     else:
         where="device_key=? AND session_id=?"
         args=(key,session_id)
+    if start is not None:
+        where+=" AND timestamp>=?"
+        args+= (start,)
+    if end is not None:
+        where+=" AND timestamp<=?"
+        args+= (end,)
     cur=db.execute(f"SELECT * FROM battery_events WHERE {where} ORDER BY timestamp DESC,id DESC LIMIT ?",(*args,limit))
     rows=[dict(zip((x[0] for x in cur.description),r)) for r in reversed(cur.fetchall())]
     for e in rows:

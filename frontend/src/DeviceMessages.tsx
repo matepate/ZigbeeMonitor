@@ -1,3 +1,5 @@
+import {SESSION_RANGES,refreshInterval} from "./historyRanges";
+import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
 import ReactECharts from "echarts-for-react";
 
@@ -26,6 +28,7 @@ const securityLabels: Record<string, string> = {
 function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHistory }: {
   api: string; devices: Device[]; selected: string; onSelect: (key: string) => void; sessionId?: number; onOpenHistory: (key:string)=>void;
 }) {
+  const [rangeRevision,setRangeRevision]=useState(0);
   const [windowSeconds, setWindowSeconds] = useState(300);
   const [direction, setDirection] = useState<Direction>("both");
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -52,12 +55,12 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHis
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : "Unable to load message statistics");
       } finally {
-        if (alive) timer = window.setTimeout(load, 5000);
+        const interval=refreshInterval(windowSeconds,5000);if(alive&&interval!==null)timer=window.setTimeout(load,interval);
       }
     };
     void load();
     return () => { alive = false; controller.abort(); window.clearTimeout(timer); };
-  }, [api, effective, windowSeconds, sessionId]);
+  }, [api, effective, windowSeconds, sessionId,rangeRevision]);
 
   const count = (r: Counts) => direction === "both" ? r.endpoint_count : r[direction];
   const matches = (r: Message) => `${r.message_type} ${r.cluster_name || ""} ${hex(r.cluster_id)}`.toLowerCase().includes(query.trim().toLowerCase());
@@ -87,8 +90,8 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHis
         {choices.map(d=><option key={d.device_key} value={d.device_key}>{label(d)}</option>)}
       </select></label>
       <label>Time range<select aria-label="Time range" value={windowSeconds} onChange={e=>setWindowSeconds(Number(e.target.value))}>
-        <option value={60}>Last 60 seconds</option><option value={300}>Last 5 minutes</option><option value={900}>Last 15 minutes</option><option value={3600}>Last hour</option><option value={0}>Entire session</option>
-      </select></label>
+        {SESSION_RANGES.map(([n,label])=><option key={n} value={n}>{label}</option>)}</select></label>
+      <button className="graph-button" onClick={()=>setRangeRevision(v=>v+1)}>Refresh range</button>{refreshInterval(windowSeconds,5000)===null&&<span className="graph-limit-note">Long range: manual refresh</span>}
       <label>Direction<select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value as Direction)}><option value="both">Both directions</option><option value="outgoing">Outgoing</option><option value="incoming">Incoming</option></select></label>
       {effective&&<button className="graph-button" onClick={()=>onOpenHistory(effective)}>Link &amp; routing history</button>}
     </div>
@@ -104,19 +107,19 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHis
       {detail.outgoing+detail.incoming === 0 && <div className="empty">No endpoint traffic for {selectedName || effective} in this time range. Try the entire session.</div>}
       <div className="message-chart"><h3>Message rate</h3><ReactECharts option={chart} style={{height: 225}} notMerge lazyUpdate/></div>
       <div className="message-table-head"><h3>Message types</h3><input aria-label="Filter message types" placeholder="Filter message or cluster…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-      <div className="table-wrap message-table"><table><thead><tr><th>Message type</th><th>Cluster</th><th>Outgoing</th><th>Incoming</th><th>Outgoing airtime</th></tr></thead><tbody>
-        {messages.map(r=><tr key={`${r.layer}|${r.message_type}|${r.cluster_id}|${r.cluster_name}`}><td><strong>{r.message_type}</strong></td><td>{r.cluster_name || "—"}{r.cluster_id!=null && <small className="subline mono">{hex(r.cluster_id)}</small>}</td><td>{integer(r.outgoing)}</td><td>{integer(r.incoming)}</td><td>{r.outgoing ? (r.outgoing_length_available ? `${r.outgoing_airtime_ms?.toLocaleString()} ms` : "N/A") : "—"}</td></tr>)}
+      <div className="table-wrap message-table"><SortableTable><thead><tr><th>Message type</th><th>Cluster</th><th>Outgoing</th><th>Incoming</th><th>Outgoing airtime</th></tr></thead><tbody>
+        {messages.map(r=><tr key={`${r.layer}|${r.message_type}|${r.cluster_id}|${r.cluster_name}`}><td data-sort-value={r.message_type}><strong>{r.message_type}</strong></td><td data-sort-value={r.cluster_name || hex(r.cluster_id)}>{r.cluster_name || "—"}{r.cluster_id!=null && <small className="subline mono">{hex(r.cluster_id)}</small>}</td><td data-sort-value={r.outgoing}>{integer(r.outgoing)}</td><td data-sort-value={r.incoming}>{integer(r.incoming)}</td><td data-sort-value={r.outgoing&&r.outgoing_length_available?r.outgoing_airtime_ms:null}>{r.outgoing ? (r.outgoing_length_available ? `${r.outgoing_airtime_ms?.toLocaleString()} ms` : "N/A") : "—"}</td></tr>)}
         {!messages.length && <tr><td className="empty" colSpan={5}>No matching message types</td></tr>}
-      </tbody></table></div>
+      </tbody></SortableTable></div>
       <div className="grid-two message-lower">
-        <div><h3>Cluster activity</h3><div className="table-wrap message-table"><table><thead><tr><th>Cluster</th><th>Outgoing</th><th>Incoming</th></tr></thead><tbody>
-          {clusters.map(r=><tr key={`${r.cluster_id}-${r.cluster_name}`}><td>{r.cluster_name || hex(r.cluster_id)}<small className="subline mono">{hex(r.cluster_id)}</small></td><td>{integer(r.outgoing)}</td><td>{integer(r.incoming)}</td></tr>)}
+        <div><h3>Cluster activity</h3><div className="table-wrap message-table"><SortableTable><thead><tr><th>Cluster</th><th>Outgoing</th><th>Incoming</th></tr></thead><tbody>
+          {clusters.map(r=><tr key={`${r.cluster_id}-${r.cluster_name}`}><td data-sort-value={r.cluster_name || hex(r.cluster_id)}>{r.cluster_name || hex(r.cluster_id)}<small className="subline mono">{hex(r.cluster_id)}</small></td><td data-sort-value={r.outgoing}>{integer(r.outgoing)}</td><td data-sort-value={r.incoming}>{integer(r.incoming)}</td></tr>)}
           {!clusters.length && <tr><td className="empty" colSpan={3}>No decoded cluster IDs</td></tr>}
-        </tbody></table></div></div>
-        <div><h3>Decryption and security evidence</h3><div className="table-wrap message-table"><table><thead><tr><th>Status</th><th>Outgoing</th><th>Incoming</th></tr></thead><tbody>
-          {security.map(r=><tr key={r.state}><td>{securityLabels[r.state] || r.state}</td><td>{integer(r.outgoing)}</td><td>{integer(r.incoming)}</td></tr>)}
+        </tbody></SortableTable></div></div>
+        <div><h3>Decryption and security evidence</h3><div className="table-wrap message-table"><SortableTable><thead><tr><th>Status</th><th>Outgoing</th><th>Incoming</th></tr></thead><tbody>
+          {security.map(r=><tr key={r.state}><td data-sort-value={securityLabels[r.state] || r.state}>{securityLabels[r.state] || r.state}</td><td data-sort-value={r.outgoing}>{integer(r.outgoing)}</td><td data-sort-value={r.incoming}>{integer(r.incoming)}</td></tr>)}
           {!security.length && <tr><td className="empty" colSpan={3}>No security observations</td></tr>}
-        </tbody></table></div></div>
+        </tbody></SortableTable></div></div>
       </div>
       <div className="footnote">Counts are observed source/destination appearances, not unique application messages or confirmed deliveries. Forwarded or retried frames may repeat; outgoing airtime follows the NWK origin when available, not necessarily the physical hop transmitter. Decryption evidence does not guarantee every security layer was decoded.</div>
     </>}

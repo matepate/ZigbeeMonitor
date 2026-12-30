@@ -479,7 +479,9 @@ dashboard and FastAPI backend**, using a disposable synthetic Zigbee
 dataset with two example coordinators. They contain no live household
 packet data, credentials or network keys. Counts, timestamps, thresholds
 and names are illustrative; your own values will differ. The layout may
-adapt to browser width.
+adapt to browser width. These screenshots show the previous layout; use the
+screenshot script below to regenerate them for the new historical views
+and sortable headers.
 
 ### 1. Live summary and connection status
 
@@ -587,13 +589,15 @@ LQI and sniffer LQI measure different things and must not be conflated.
 
 ### 7. Packet activity
 
-![Packet activity](docs/screenshots/07-packet-activity.png)
+The original packet-activity screenshot shows the previous live histogram;
+regenerate it with the screenshot script to capture the new history panel.
 
-A short recent-packet histogram, based on packets returned to the
-browser via REST and the live WebSocket. The x-axis is capture time
-and bars show counts from the recent browser sample. This is a quick
-live view, not a complete historical packets-per-second graph. Use
-Network health over time for longer windows.
+Select the past minutes, hours or days (up to 30 days) across all retained
+capture sessions on the selected channel. Captured packet counts, coverage,
+estimated airtime and diagnostic counters share the selected window.
+Intervals with no recorded capture coverage are gaps, not zero activity.
+See [Historical dashboard](docs/HISTORICAL_DASHBOARD.md) for range
+controls, retention behavior, sorting, and API details.
 
 ### 8. Error and diagnostic counters
 
@@ -604,8 +608,9 @@ the captured bytes are shorter than the expected frame; expert info
 covers Wireshark notes/warnings and is not necessarily a failure.
 Incorrect FCS counts explicitly invalid IEEE 802.15.4 checksums. N/A
 for FCS means the sniffer/dissector has provided no usable FCS status;
-it does not mean zero errors. These counters cover retained packets in
-the latest session and do not measure capture-dropped frames.
+it does not mean zero errors. These live counters cover retained packets in
+the latest session and do not measure capture-dropped frames. Their
+historical counterparts appear in the packet activity panel.
 
 ### 9. Channel airtime
 

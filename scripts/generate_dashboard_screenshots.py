@@ -244,7 +244,7 @@ def main():
                 crop(trend,page.locator(".health-correlation"),health,"04-health-trends")
                 shot(page.locator(".health-correlation"),"05-airtime-correlation")
                 shot(health.locator(".health-table"),"06-device-diagnostics")
-                shot(panel("Packet activity"),"07-packet-activity")
+                shot(page.locator("#traffic-history"),"07-packet-activity")
                 shot(panel("Error and diagnostic counters"),"08-error-counters")
                 shot(panel("Channel airtime"),"09-channel-airtime")
                 shot(panel("Networks"),"10-networks")

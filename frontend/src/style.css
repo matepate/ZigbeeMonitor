@@ -171,3 +171,21 @@
 .monitor-detail .graph-button,.monitor-device-table .graph-button{margin:2px}
 
 .verification-tag{margin-top:4px}.verification-capture_verified{background:#173d35;color:#72d7b6}.verification-upstream_verified{background:#1d354b;color:#9bc9ef}.verification-experimental{background:#46391e;color:#e5c27b}
+
+/* A single dashboard gutter eliminates accumulated panel margins. */
+:root{--panel-gap:16px}
+.shell{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--panel-gap)}
+.shell>.topbar,.shell>.metrics,.shell>.grid-two,.shell>.panel,.shell>.alert,.shell>footer{margin:0;min-width:0}
+.shell>.grid-two{gap:var(--panel-gap);grid-template-columns:repeat(2,minmax(0,1fr))}
+.shell>.grid-two>.panel{margin:0}
+.shell>.metrics{gap:var(--panel-gap)}
+.shell>footer{padding-top:6px}
+.traffic-chart-grid{margin:var(--panel-gap) 0 0;gap:var(--panel-gap);grid-template-columns:repeat(2,minmax(0,1fr))}
+.traffic-meta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;color:#91a4b7;font-size:11px;margin:12px 0}
+.traffic-history .communication-controls input{color:#e8eef3;background:#0e1921;border:1px solid #2b3e4a;border-radius:6px;padding:10px;width:110px}
+.table-sort-button{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;border:0;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left;cursor:pointer;padding:0;white-space:nowrap}
+.table-sort-button:hover{color:#bfe7dc}.table-sort-button:focus-visible{outline:2px solid #54c6a5;outline-offset:3px;border-radius:2px}
+.table-sort-indicator{color:#637b8c;font-size:9px;min-width:10px;text-align:right}.table-sort-indicator.selected{color:#64d5b1}
+.sortable-pagination{padding:0 10px;position:sticky;left:0;justify-content:flex-end}
+@media(max-width:900px){.shell>.grid-two,.traffic-chart-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){:root{--panel-gap:12px}.shell>.metrics{gap:var(--panel-gap)}}

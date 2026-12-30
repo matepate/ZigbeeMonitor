@@ -209,3 +209,10 @@ The battery panel filters by coordinator, manufacturer, model, battery state and
 Automated tests use synthetic EK records, not real RF traffic; the dashboard screenshot generator uses a synthetic SQLite database and no real device information. Test live capture on your receiver, with and without PCAP, and the installed TShark 4.2 before calling manufacturer rules production-ready. Validate actual EF00 command bodies, lossless EK string/FF02 exposure, Xiaomi length variations, exact IKEA firmware behavior (especially TREDANSEN's unusual cutover), OEM fingerprints, packet loss under load with raw EK enabled, and MQTT broker delivery in your deployment. No real capture or USB sniffer is provided in this workspace.
 
 The previous release's screenshots are retained for context. To generate the updated screenshots including `19-adaptive-battery-detail.png`, build the frontend and run `python scripts/generate_dashboard_screenshots.py --chromium /path/to/chromium --new-panels-only`. The current workspace has a Chromium launcher but not its browser binary, so updated screenshots could not be rendered here.
+
+### Historical traffic views and sortable tables
+
+See [Historical dashboard](HISTORICAL_DASHBOARD.md) for cross-session packet,
+airtime and diagnostic history, time selectors for the device/network
+views and battery charts, and the dashboard-wide sortable tables. This
+extension is read-only and requires no new database migration.
