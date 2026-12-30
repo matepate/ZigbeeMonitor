@@ -33,7 +33,7 @@ def analyze(db,stable,key,sid,now):
     decoder=rows[-1][2]
     segment=[]
     for ts,pct,source,level,experimental,manufacturer,model_id in rows:
-        level=level or historical_level(source,experimental,manufacturer,model_id,True)
+        level=historical_level(source,experimental,manufacturer,model_id,True,level)
         if source!=decoder or level not in ("capture_verified","upstream_verified"):
             segment=[]
             result["replacement_at"]=None

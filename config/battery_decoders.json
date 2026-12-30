@@ -49,6 +49,767 @@
       "experimental": false,
       "verification_level": "upstream_verified",
       "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "lumi-sensor-ht-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_ht",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-weather-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.weather",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-magnet-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_magnet",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-magnet-aq2-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_magnet.aq2",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-motion-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_motion",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-motion-aq2-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_motion.aq2",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-switch-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_switch",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-switch-aq2-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_switch.aq2",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-vibration-aq1-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.vibration.aq1",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-wleak-aq1-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_wleak.aq1",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-magnet-ff02",
+      "kind": "xiaomi_struct",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_magnet",
+      "cluster": 0,
+      "attribute": 65282,
+      "field": "zbee_zcl_raw",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-sensor-motion-ff02",
+      "kind": "xiaomi_struct",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sensor_motion",
+      "cluster": 0,
+      "attribute": 65282,
+      "field": "zbee_zcl_raw",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-motion-ac02-fcc0-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.motion.ac02",
+      "cluster": 64704,
+      "attribute": 247,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 2000,
+      "raw_max": 3600,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1,
+      "voltage_curve": [
+        [
+          2850,
+          0
+        ],
+        [
+          3000,
+          100
+        ]
+      ],
+      "voltage_curve_clamp": true
+    },
+    {
+      "name": "lumi-magnet-ac01-fcc0-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.magnet.ac01",
+      "cluster": 64704,
+      "attribute": 247,
+      "field": "zbee_zcl.attr.ostr",
+      "raw_zcl": true,
+      "output": "battery_voltage_mv",
+      "raw_min": 1500,
+      "raw_max": 4500,
+      "enabled": true,
+      "verification_level": "upstream_verified",
+      "experimental": false,
+      "voltage_preference_seconds": 10800,
+      "tag": 1
+    },
+    {
+      "name": "ikea-tradfri-remote-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI remote control",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-remote-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI remote control",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-styrbar-remote-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "Remote Control N2",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-styrbar-remote-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "Remote Control N2",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-on-off-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI on/off switch",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-on-off-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI on/off switch",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-knycklan-remote-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "KNYCKLAN Open/Close remote",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-knycklan-remote-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "KNYCKLAN Open/Close remote",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-shortcut-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI SHORTCUT Button",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-shortcut-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI SHORTCUT Button",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-symfonisk-gen1-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "SYMFONISK Sound Controller",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-symfonisk-gen1-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "SYMFONISK Sound Controller",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-open-close-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI open/close remote",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-tradfri-open-close-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI open/close remote",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-fyrtur-blind-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "FYRTUR block-out roller blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-fyrtur-blind-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "FYRTUR block-out roller blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-kadrilj-blind-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "KADRILJ roller blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-kadrilj-blind-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "KADRILJ roller blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-praktlysing-blind-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "PRAKTLYSING cellular blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "2.4.0"
+    },
+    {
+      "name": "ikea-praktlysing-blind-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "PRAKTLYSING cellular blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "2.4.0"
+    },
+    {
+      "name": "ikea-tredansen-blind-legacy-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TREDANSEN block-out cellul blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_before": "24.4.13"
+    },
+    {
+      "name": "ikea-tredansen-blind-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TREDANSEN block-out cellul blind",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "software_build_id_min": "24.4.13"
+    },
+    {
+      "name": "ikea-tradfri-wireless-dimmer-battery",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI wireless dimmer",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_min": 0,
+      "raw_max": 100,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified",
+      "firmware_independent": true
     }
   ]
 }

@@ -32,7 +32,8 @@ from backend.message_types import Fields
 from backend.zigbee_keys import load_network_keys, create_tshark_key_config, key_redactor
 
 FIELDS = (
-    "zbee_zcl.attr.ostr", "zbee_zcl.attr.bytes", "zbee_zcl.attr.uint8",
+    "zbee_zcl.attr.ostr", "zbee_zcl.attr.str_raw", "zbee_zcl_raw",
+    "zbee_zcl.attr.struct.elements_num", "zbee_zcl.attr.bytes", "zbee_zcl.attr.uint8",
     "zbee_zcl.attr.uint16", "zbee_zcl.attr.uint32", "zbee_zcl.attr.data.type",
     "zbee_zcl.attr.status", "zbee_zcl_general.power_config.attr.batt_percentage",
     "zbee_zcl_general.power_config.attr.batt_voltage",
@@ -111,6 +112,8 @@ def main():
     print("Matching custom definitions: " + (", ".join(r["name"] for r in selected) or "(none)"), file=sys.stderr)
     filters = f"zbee_nwk.src == 0x{nwk:04x} && (wpan.src_pan == 0x{pan:04x} || wpan.dst_pan == 0x{pan:04x})"
     cmd = [tshark, "-n", "-r", str(args.pcap.resolve()), "-Y", filters, "-T", "ek"]
+    if registry.requires_raw_ek or args.show_payloads:
+        cmd.append("-x")
     counts = Counter()
     seen_clusters = Counter()
     decoded = Counter()

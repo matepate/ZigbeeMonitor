@@ -79,7 +79,7 @@ class FirmwareScalingTests(unittest.TestCase):
             self.assertEqual(e["verification_level"], "experimental")
             self.assertTrue(e["experimental"])
         for meta in ({"manufacturer": "Other", "model_id": META["model_id"], "software_build_id": "2.0.022"},
-                     {**META, "model_id": "TRADFRI remote control"}, None):
+                     {**META, "model_id": "TRADFRI control outlet"}, None):
             e = self.registry.decode(report(80), meta)[0]
             self.assertEqual(e["battery_pct"], 40)
             self.assertEqual(e["verification_level"], "upstream_verified")

@@ -77,17 +77,33 @@ def ensure_schema(db):
     db.commit()
 
 
-def historical_level(decoder,experimental,manufacturer,model_id,percentage=False):
-    # Old IKEA standard percentage events have no recorded firmware or
-    # scaling choice; don't retrospectively assert correct interpretation.
+# Exact shipped IKEA fingerprints for which an old generic ZCL percentage is
+# not proof of correct scaling. This list concerns historical provenance only;
+# actual decoding and firmware cutovers are entirely in external definitions.
+IKEA_SCALING_MODELS=frozenset((
+    "TRADFRI motion sensor", "TRADFRI remote control", "Remote Control N2",
+    "TRADFRI on/off switch", "KNYCKLAN Open/Close remote",
+    "TRADFRI SHORTCUT Button", "SYMFONISK Sound Controller",
+    "TRADFRI open/close remote", "TRADFRI wireless dimmer",
+    "FYRTUR block-out roller blind", "KADRILJ roller blind",
+    "PRAKTLYSING cellular blind", "TREDANSEN block-out cellul blind",
+))
+
+
+def historical_level(decoder,experimental,manufacturer,model_id,percentage=False,stored_level=None):
+    # Some earlier releases labelled generic Zigbee percentages as verified
+    # without accounting for this model's scaling. Retain the stored value,
+    # timestamps and explicit capture-verified evidence, but flag the generic
+    # interpretation as experimental at read time (including old upstream labels).
     if (percentage and decoder=="standard_zcl" and
-            manufacturer=="IKEA of Sweden" and model_id=="TRADFRI motion sensor"):
+            manufacturer=="IKEA of Sweden" and model_id in IKEA_SCALING_MODELS
+            and stored_level!="capture_verified"):
         return "experimental"
-    return legacy_verification(decoder,experimental,manufacturer,model_id)
+    return stored_level or legacy_verification(decoder,experimental,manufacturer,model_id)
 
 
 def fill_verification(row):
-    """Read legacy state safely, without relabelling explicit historical levels."""
+    """Resolve effective provenance without recalculating historical values."""
     for prefix,value_field in (("percentage","battery_pct_at"),("voltage","battery_voltage_at"),
             ("preferred_voltage","preferred_voltage_at"),("fallback_voltage","fallback_voltage_at"),
             ("low","battery_low_at"),("state","battery_state_at"),("last_decoder","last_battery_report")):
@@ -102,18 +118,24 @@ def fill_verification(row):
                     row[field]=row.get(dim+"_verification_level")
                     if row[field] is not None:
                         break
-        if row.get(field) is None:
-            row[field]=historical_level(decoder,row.get(prefix+"_experimental"),
-                row.get("manufacturer"),row.get("model_id"),prefix=="percentage")
-            if row[field] is None and row.get(value_field) is not None:
-                row[field]="experimental"
+        # A corresponding generic percentage, unlike a voltage, can be
+        # mis-scaled on these IKEA fingerprints even with an older explicit
+        # upstream label. The newest event may also be that percentage alone.
+        percentage=(prefix=="percentage" or (prefix=="last_decoder" and
+            decoder==row.get("percentage_decoder") and row.get("battery_pct_at") is not None
+            and row.get(value_field)==row.get("battery_pct_at")
+            and not (decoder==row.get("voltage_decoder") and row.get(value_field)==row.get("battery_voltage_at"))))
+        row[field]=historical_level(decoder,row.get(prefix+"_experimental"),
+            row.get("manufacturer"),row.get("model_id"),percentage,row.get(field))
+        if row[field] is None and row.get(value_field) is not None:
+            row[field]="experimental"
         if prefix in ("percentage","voltage","preferred_voltage","fallback_voltage") and row[field] is not None:
             row[prefix+"_experimental"]=int(row[field]=="experimental")
 
 
 def event_verification(e,row):
-    return e.get("verification_level") or historical_level(e.get("decoder"),e.get("experimental"),
-                    row.get("manufacturer"),row.get("model_id"),"battery_pct" in e) or "experimental"
+    return historical_level(e.get("decoder"),e.get("experimental"),
+                    row.get("manufacturer"),row.get("model_id"),"battery_pct" in e,e.get("verification_level")) or "experimental"
 
 
 def new_inventory(db,sid,resolver):
@@ -328,8 +350,9 @@ def history(db,key,session_id,limit=500):
     cur=db.execute(f"SELECT * FROM battery_events WHERE {where} ORDER BY timestamp DESC,id DESC LIMIT ?",(*args,limit))
     rows=[dict(zip((x[0] for x in cur.description),r)) for r in reversed(cur.fetchall())]
     for e in rows:
-        e["verification_level"]=e.get("verification_level") or historical_level(e["decoder"],e.get("experimental"),
-            e.get("manufacturer"),e.get("model_id"),e.get("source_cluster")==1 and e.get("source_attribute")==33) or "experimental"
+        e["verification_level"]=historical_level(e["decoder"],e.get("experimental"),
+            e.get("manufacturer"),e.get("model_id"),e.get("source_cluster")==1 and e.get("source_attribute")==33,
+            e.get("verification_level")) or "experimental"
         # Expose the compatibility flag consistently, including legacy history.
         e["experimental"]=int(e["verification_level"]=="experimental")
     return rows

@@ -142,6 +142,10 @@ def xiaomi_tagged(data,tag=1):
     i=0
     values=[]
     while i<len(data):
+        # ZHA documents reports ending in a single padding NUL.
+        # Apply only after a fully formed tag, not to an incomplete value.
+        if i>0 and data[i:]==b"\x00":
+            break
         if i+2>len(data):
             return None
         key,kind=data[i:i+2]
@@ -220,6 +224,83 @@ def xiaomi_struct(data):
     return xiaomi_tagged(bytes(tagged),1) if i==len(data) else None
 
 
+def raw_zcl_attribute(f, attribute, allowed_types):
+    """Extract one complete attribute record from a lossless EK ZCL PDU.
+
+    Do not look in frame_raw or ciphertext. Check against the dissected
+    command and fingerprint-matched attribute before using protocol bytes.
+    A malformed, conflicting or multi-attribute record is not a reading.
+    """
+    data=single(f,"zbee_zcl_raw",hex_bytes)
+    if not data or len(data)<6:
+        return None
+    fc=data[0]
+    if fc&0x03 or not fc&0x08 or fc&0xe0:
+        return None
+    i=3 if fc&0x04 else 1  # optional manufacturer code
+    if len(data)<i+5:
+        return None
+    command=data[i+1]
+    if command not in (1,10) or command!=f.integer("zbee_zcl.cmd.id"):
+        return None
+    i+=2
+    if int.from_bytes(data[i:i+2],"little")!=attribute:
+        return None
+    i+=2
+    if command==1:
+        if i>=len(data) or data[i]!=0:
+            return None
+        i+=1
+    if i>=len(data) or data[i] not in allowed_types:
+        return None
+    kind=data[i]
+    payload=data[i+1:]
+    types={number(v) for v in field_values(f,"zbee_zcl.attr.data.type")}
+    # A structure contains its own typed elements, unlike a string.
+    if types and (kind not in types or (kind!=0x4c and types!={kind})):
+        return None
+    if kind in (0x41,0x42):
+        if not payload or payload[0]==255 or payload[0]!=len(payload)-1:
+            return None
+        payload=payload[1:]
+    return payload
+
+
+def xiaomi_attribute_payload(f,r):
+    """Binary octet strings or lossless raw ZCL data, never decoded text."""
+    if not r.get("raw_zcl",False):
+        return single(f,r["field"],hex_bytes)
+    if f.flag("zbee_zcl.dir") is False:
+        return None
+    if r["kind"]=="xiaomi_struct":
+        return raw_zcl_attribute(f,r["attribute"],{0x4c})
+    types={number(v) for v in field_values(f,"zbee_zcl.attr.data.type")}
+    if types and types not in ({0x41},{0x42}):
+        return None
+    candidates=[]
+    # FT_BYTES octet string is already the payload, with no length prefix.
+    octets=field_values(f,r["field"])
+    if octets:
+        if types and types!={0x41}:
+            return None
+        candidates.append(single(f,r["field"],hex_bytes))
+    # FT_UINT_STRING raw field includes the one-byte declared length.
+    # The pretty-printed character string is lossy for binary Xiaomi data.
+    string_raw=field_values(f,"zbee_zcl.attr.str_raw")
+    if string_raw:
+        if types!={0x42}:
+            return None
+        data=single(f,"zbee_zcl.attr.str_raw",hex_bytes)
+        if not data or data[0]==255 or data[0]!=len(data)-1:
+            return None
+        candidates.append(data[1:])
+    if field_values(f,"zbee_zcl_raw"):
+        candidates.append(raw_zcl_attribute(f,r["attribute"],{0x41,0x42}))
+    if not candidates or None in candidates or len(set(candidates))!=1:
+        return None
+    return candidates[0]
+
+
 def tuya_values(data):
     """Tuya EF00 transaction (2 bytes) then strict typed DP records.
     No guesses for unknown DPs or truncated records.
@@ -269,7 +350,7 @@ def validate_definitions(raw):
         allowed={"name","kind","manufacturer","model_id","firmware","software_build_id",
                  "cluster","attribute","field","tag","datapoint","dp_type","commands","output","scale",
                  "raw_min","raw_max","enum","voltage_curve","enabled","experimental","voltage_preference_seconds",
-                 "verification_level",*VERSION_BOUNDS}
+                 "verification_level","raw_zcl","voltage_curve_clamp","firmware_independent",*VERSION_BOUNDS}
         if set(r)-allowed or any(not isinstance(r.get(k),str) or not r[k].strip() for k in ("name","manufacturer","model_id")):
             raise ValueError("Decoder definition needs name and exact manufacturer/model_id")
         if r["name"] in names or r.get("kind") not in KINDS or r.get("output") not in OUTPUTS:
@@ -278,9 +359,19 @@ def validate_definitions(raw):
         for k in ("firmware","software_build_id","field"):
             if k in r and (not isinstance(r[k],str) or not r[k]):
                 raise ValueError(f"{r['name']}: {k} must be a nonempty string")
-        for k in ("enabled","experimental"):
+        for k in ("enabled","experimental","raw_zcl","voltage_curve_clamp","firmware_independent"):
             if k in r and type(r[k]) is not bool:
                 raise ValueError(f"{r['name']}: {k} must be boolean")
+        if r.get("raw_zcl",False) and (r["kind"] not in ("xiaomi_tagged","xiaomi_struct")
+                or (r["kind"]=="xiaomi_tagged" and r.get("field")!="zbee_zcl.attr.ostr")
+                or (r["kind"]=="xiaomi_struct" and r.get("field")!="zbee_zcl_raw")):
+            raise ValueError("raw_zcl requires a Xiaomi octet-string or ZCL structure decoder")
+        if "firmware_independent" in r and (
+                r["kind"]!="standard_scale" or r["firmware_independent"] is not True
+                or any(k in r for k in ("firmware","software_build_id",*VERSION_BOUNDS))):
+            raise ValueError("firmware_independent must be true on a model-only scaling rule with no firmware constraints")
+        if "voltage_curve_clamp" in r and "voltage_curve" not in r:
+            raise ValueError("voltage_curve_clamp requires voltage_curve")
         if "verification_level" in r:
             if not isinstance(r["verification_level"],str) or r["verification_level"] not in VERIFICATION_LEVELS:
                 raise ValueError(f"{r['name']}: unknown verification_level")
@@ -309,8 +400,8 @@ def validate_definitions(raw):
         else:
             int_range("attribute",65535)
             if r["kind"]=="standard_scale":
-                if r["cluster"]!=1 or r["attribute"]!=0x21 or r["output"]!="battery_pct" or not any(k in r for k in ("firmware","software_build_id",*VERSION_BOUNDS)):
-                    raise ValueError("Scaling overrides require firmware/build fingerprint on ZCL 0x0001/0x0021")
+                if r["cluster"]!=1 or r["attribute"]!=0x21 or r["output"]!="battery_pct" or not (r.get("firmware_independent",False) or any(k in r for k in ("firmware","software_build_id",*VERSION_BOUNDS))):
+                    raise ValueError("Scaling overrides require firmware/build fingerprint or explicit firmware_independent on ZCL 0x0001/0x0021")
             elif "field" not in r:
                 raise ValueError("Explicit EK field required")
             if r["kind"]=="xiaomi_tagged":
@@ -370,11 +461,14 @@ def matches(r,metadata):
     return True
 
 
-def curve_percentage(curve,v):
-    # No extrapolation beyond the calibrated chemistry-specific range.
+def curve_percentage(curve,v,clamp=False):
+    # No extrapolation. Endpoint saturation is explicit and opt-in
+    # (upstream model-specific estimates for primary lithium cells).
     for (x0,y0),(x1,y1) in zip(curve,curve[1:]):
         if x0<=v<=x1:
             return round(y0+(y1-y0)*(v-x0)/(x1-x0),2)
+    if clamp:
+        return curve[0][1] if v<curve[0][0] else curve[-1][1]
     return None
 
 
@@ -416,7 +510,7 @@ def decode_custom(f,cluster,r):
     elif attr_ids(f)!={r["attribute"]}:
         return None
     elif kind in ("xiaomi_tagged","xiaomi_struct"):
-        data=single(f,r["field"],hex_bytes)
+        data=xiaomi_attribute_payload(f,r)
         raw=(xiaomi_tagged(data,r["tag"]) if kind=="xiaomi_tagged" else xiaomi_struct(data)) if data else None
     else:
         raw=single(f,r["field"])
@@ -441,7 +535,7 @@ def decode_custom(f,cluster,r):
     if output=="battery_pct":
         e["percentage_source"]="reported"
     if "voltage_curve" in r:
-        pct=curve_percentage(r["voltage_curve"],value)
+        pct=curve_percentage(r["voltage_curve"],value,r.get("voltage_curve_clamp",False))
         if pct is not None:
             e.update(battery_pct=pct,percentage_source="estimated")
     return e
@@ -451,6 +545,10 @@ class DecoderRegistry:
     def __init__(self, definitions=()):
         self.definitions=list(definitions)
         self.decoders=(standard_zcl,ias_zone)
+
+    @property
+    def requires_raw_ek(self):
+        return any(r.get("enabled",True) and r.get("raw_zcl",False) for r in self.definitions)
 
     def decode(self,layers,metadata=None):
         f=Fields(layers)
@@ -487,11 +585,11 @@ class DecoderRegistry:
                     e["percentage_source"]=top[0]["percentage_source"]
                 selected.append(e)
         out.extend(selected)
-        # When a model has a firmware-dependent scaling rule but no unique
-        # match, the legacy ZCL fallback is a candidate, not verified scaling.
+        # A known model-specific scaling rule without a unique match leaves
+        # the generic percentage as a candidate, not verified scaling.
         if metadata and any(r.get("enabled",True) and r["kind"]=="standard_scale"
                 and r["manufacturer"]==metadata.get("manufacturer") and r["model_id"]==metadata.get("model_id")
-                and any(k in r for k in VERSION_BOUNDS) for r in self.definitions):
+                for r in self.definitions):
             for e in out:
                 if e["decoder"]=="standard_zcl" and "battery_pct" in e:
                     e.update(verification_level="experimental",experimental=True)
