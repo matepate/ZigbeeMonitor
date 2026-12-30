@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 from contextlib import closing
 import sqlite3
 
 if __package__:
-    from .message_types import Fields, number, scalars
+    from .battery_decoders import DecoderRegistry, legacy_battery
+    from . import battery_history, learning, battery_analytics
 else:
-    from message_types import Fields, number, scalars
+    from battery_decoders import DecoderRegistry, legacy_battery
+    import battery_history, learning, battery_analytics
 
 DEFAULT_DEVICE_RULES = {
     "battery_low_pct": 20,
@@ -18,9 +21,19 @@ DEFAULT_DEVICE_RULES = {
     "battery_max_age_hours": 168,
     "inactivity_hours": 24,
     "inactivity_scope": "all",
+    "learning_days": 14,
+    "minimum_interval_samples": 8,
+    "interval_multiplier": 3,
+    "battery_critical_pct": 10,
+    "battery_missing_hours": 72,
+    "battery_very_missing_hours": 168,
+    "extended_inactivity_hours": 72,
+    "rapid_discharge_pct_per_day": 10,
+    "networks": {},
     "devices": {},
 }
-KEY = re.compile(r"[0-9a-f]{16}:[0-9a-f]{4}:[0-9a-f]{4}\Z")
+KEY = re.compile(r"[0-9a-f]{16}:(?:[0-9a-f]{16}|[0-9a-f]{4}:[0-9a-f]{4})\Z")
+NETWORK = re.compile(r"[0-9a-f]{16}(?::[0-9a-f]{4})?\Z")
 
 
 def validate_device_rules(raw):
@@ -38,47 +51,34 @@ def validate_device_rules(raw):
     limit(cfg["inactivity_hours"],.01,8760,"inactivity_hours",True)
     if cfg["inactivity_scope"] not in ("all","battery","end_device"):
         raise ValueError("inactivity_scope must be all, battery or end_device")
-    if not isinstance(cfg["devices"],dict):
-        raise ValueError("devices must be an object keyed by EPID:PAN:NWK")
-    for key, rule in cfg["devices"].items():
-        if not KEY.fullmatch(key) or not isinstance(rule,dict) or set(rule)-{"battery_low_pct","inactivity_hours","battery_powered"}:
-            raise ValueError("Invalid device override: use lowercase EPID:PAN:NWK and supported settings")
-        if "battery_low_pct" in rule:
-            limit(rule["battery_low_pct"],0,99,"battery_low_pct",True)
-        if "inactivity_hours" in rule:
-            limit(rule["inactivity_hours"],.01,8760,"inactivity_hours",True)
-        if "battery_powered" in rule and type(rule["battery_powered"]) is not bool:
-            raise ValueError("battery_powered must be boolean")
+    limit(cfg["learning_days"],.01,365,"learning_days")
+    if type(cfg["minimum_interval_samples"]) is not int or not 3<=cfg["minimum_interval_samples"]<=512:
+        raise ValueError("minimum_interval_samples must be 3..512")
+    limit(cfg["interval_multiplier"],2,20,"interval_multiplier")
+    thresholds={"battery_low_pct":(0,99,True),"battery_critical_pct":(0,99,True),
+                "inactivity_hours":(.01,8760,True),"extended_inactivity_hours":(.01,8760,True),
+                "battery_missing_hours":(.01,8760,True),"battery_very_missing_hours":(.01,8760,True),
+                "rapid_discharge_pct_per_day":(.01,1000,True)}
+    for k,(lo,hi,nullable) in thresholds.items():
+        limit(cfg[k],lo,hi,k,nullable)
+    for section,pattern in (("devices",KEY),("networks",NETWORK)):
+        if not isinstance(cfg[section],dict):
+            raise ValueError(f"{section} must be an object")
+        for key,rule in cfg[section].items():
+            if not isinstance(key,str) or not pattern.fullmatch(key) or not isinstance(rule,dict) or set(rule)-set(thresholds)-{"battery_powered","event_driven"}:
+                raise ValueError(f"Invalid {section} override")
+            for k,(lo,hi,nullable) in thresholds.items():
+                if k in rule:
+                    limit(rule[k],lo,hi,k,nullable)
+            for k in ("battery_powered","event_driven"):
+                if k in rule and type(rule[k]) is not bool:
+                    raise ValueError(f"{k} must be boolean")
     return cfg
 
 
 def extract_battery(layers):
-    """Read only typed, cluster-specific dissector values, never positional EK arrays."""
-    # Avoid building a Fields index for unrelated frames.
-    f = Fields(layers)
-    if f.integer("zbee_aps.cluster","zbee_zcl.cluster",maximum=65535)!=1:
-        return {}
-    if f.integer("zbee_zcl.cmd.id") not in (1,10) or f.integer("zbee_zcl.type") not in (None,0):
-        return {}
-    if f.flag("zbee_zcl.dir") is False or f.flag("zbee_zcl.ms") is True or f.has("zbee_zcl.cmd.mc"):
-        return {}
-    if f.has("zbee_sec.encrypted_payload") or f.has("zbee_sec.encrypted_payload_sliced") or f.protocol("_ws.malformed"):
-        return {}
-    result={}
-    for suffix,out,maximum,divisor in (("batt_percentage","battery_pct",200,2),("batt_voltage","battery_voltage_v",254,10)):
-        field="zbee_zcl_general.power_config.attr."+suffix
-        canonical=field.replace(".","_")
-        keys={field,canonical,"zbee_zcl_general_"+canonical,"zbee_zcl_general_power_config_"+canonical,
-              "zbee_zcl_"+canonical}
-        values=[number(v) for key,value in f.fields if key in keys for v in scalars(value)]
-        if not values:
-            continue
-        # Reject ambiguous duplicates, sentinel values and invalid encodings.
-        # Explicit unknown is stored with its own timestamp, replacing old data.
-        if len(set(values))==1 and values[0] is not None:
-            n=values[0]
-            result[out]=n/divisor if 0<=n<=maximum else None
-    return result
+    """Compatibility view of the standard battery registry."""
+    return legacy_battery(DecoderRegistry().decode(layers))
 
 
 def ensure_activity_schema(db):
@@ -92,6 +92,7 @@ def ensure_activity_schema(db):
         first_tx REAL, last_tx REAL, battery_pct REAL, battery_pct_at REAL,
         battery_voltage_v REAL, battery_voltage_at REAL,
         PRIMARY KEY(session_id,device_key))""")
+    battery_history.ensure_schema(db)
     db.commit()
 
 
@@ -111,6 +112,7 @@ def initialize_inventory(db,sid,resolver):
         db.execute("""INSERT INTO device_activity(session_id,device_key,network_id,name,device_type,power_source)
                       VALUES(?,?,?,?,?,?)""",
                    (sid,f"{epid}:{pan:04x}:{addr:04x}",f"{epid}:{pan:04x}",resolved["name"] or f"0x{addr:04x}",kind,power))
+    battery_history.new_inventory(db,sid,resolver)
 
 
 def update_activity(db,sid,packet,source,network):
@@ -119,28 +121,24 @@ def update_activity(db,sid,packet,source,network):
     ts=packet.get("timestamp")
     if type(ts) not in (int,float) or not math.isfinite(ts):
         return
-    key=source.get("device_key") if source.get("status")=="known" else None
+    key=source.get("device_key") if source.get("status")=="known" and not source.get("identity_conflict") else None
     # Inactivity concerns observed transmissions. A routed packet is
     # evidence both of its logical NWK origin and of the physical short MAC
     # transmitter. Never count the destination, nor add unknown inventory.
     keys={key} if key else set()
     mac=packet.get("src_mac16")
     epid,pan=network.get("epid"),network.get("pan_id")
-    if network.get("status")=="known" and epid and type(pan) is int and type(mac) is int and 0<=mac<0xfff8:
+    if network.get("status")=="known" and epid and type(pan) is int and type(mac) is int and 0<=mac<0xfff8 and not (source.get("identity_conflict") and mac==source.get("canonical_nwk")):
         keys.add(f"{epid}:{pan:04x}:{mac:04x}")
     for tx_key in keys:
-        db.execute("""UPDATE device_activity SET first_tx=MIN(COALESCE(first_tx,?),?),
-            last_tx=MAX(COALESCE(last_tx,?),?) WHERE session_id=? AND device_key=?""",
-            (ts,ts,ts,ts,sid,tx_key))
-    # Battery data belongs to the decoded logical source, not a relay.
+        observed_ieee = packet.get("src_mac_ieee") if tx_key != key else packet.get("src_nwk_ieee") or (
+            packet.get("src_mac_ieee") if source.get("address_layer")=="wpan_short" or mac==source.get("canonical_nwk") else None)
+        identity=f"{epid}:{observed_ieee}" if epid and observed_ieee else None
+        battery_history.update_transmission(db,sid,tx_key,ts,identity)
+    # Battery readings belong to the decoded logical source, not a relay.
     if not key or source.get("address_layer")!="nwk":
         return
-    battery=packet.get("battery",{})
-    for field,timestamp in (("battery_pct","battery_pct_at"),("battery_voltage_v","battery_voltage_at")):
-        if field in battery:
-            db.execute(f"""UPDATE device_activity SET {field}=?,{timestamp}=?
-               WHERE session_id=? AND device_key=? AND ({timestamp} IS NULL OR {timestamp}<=?)""",
-               (battery[field],ts,sid,key,ts))
+    battery_history.update_battery(db,sid,key,source,packet)
 
 
 def activity_view(db,session,rules,now):
@@ -163,15 +161,23 @@ def activity_view(db,session,rules,now):
     rows=[dict(r) for r in db.execute("SELECT * FROM device_activity WHERE session_id=? ORDER BY name,device_key",(session["id"],))]
     names={r["network_id"]:r["name"] for r in rows if r["device_type"]=="coordinator"}
     first={}
+    latest={}
     for r in rows:
         if r["first_tx"] is not None and r["first_tx"]<=as_of:
             net=r["network_id"]
             first[net]=min(first.get(net,as_of),r["first_tx"])
+            if r["last_tx"] is not None and r["last_tx"]<=as_of:
+                latest[net]=max(latest.get(net,0),r["last_tx"])
     for r in rows:
+        battery_history.apply_voltage_selection(r,as_of)
         key=r["device_key"]
         net=r["network_id"]
-        over=rules["devices"].get(key,{})
-        has_battery_report=r["battery_pct_at"] is not None or r["battery_voltage_at"] is not None
+        stable=r.get("stable_key")
+        over={**rules["networks"].get(net.split(":")[0],{}),**rules["networks"].get(net,{}),
+              **rules["devices"].get(key,{}),**rules["devices"].get(stable,{})}
+        tx_stats=learning.stats(db,stable,"transmission",rules) if stable else {"status":"identity_unavailable","progress":0}
+        battery_stats=learning.stats(db,stable,"battery",rules) if stable else {"status":"identity_unavailable","progress":0}
+        has_battery_report=r.get("last_battery_report") is not None or r["battery_pct_at"] is not None or r["battery_voltage_at"] is not None
         battery=over.get("battery_powered",r["power_source"]=="battery" or has_battery_report)
         # Report evidence can be from a battery-backup mains device; don't
         # mislabel explicitly mains-powered devices unless overridden.
@@ -184,6 +190,17 @@ def activity_view(db,session,rules,now):
         if "inactivity_hours" in over:
             in_scope=True
         idle_limit=idle_hours*3600 if in_scope and idle_hours is not None else None
+        # On an IEEE-identified device, defaults are conservative until
+        # regularity is demonstrated. Explicit network/device overrides
+        # retain fixed-threshold semantics. Legacy maps retain old behavior.
+        adaptive_wait=False
+        if stable and "inactivity_hours" not in over and idle_limit is not None:
+            if over.get("event_driven") is True or (battery or r["device_type"]=="end_device") and tx_stats["status"]!="learned":
+                adaptive_wait=True
+            elif tx_stats["status"]=="learned":
+                idle_limit=tx_stats["alert_interval_seconds"]
+        if over.get("event_driven") is True and "inactivity_hours" not in over:
+            adaptive_wait=True
         last=r["last_tx"]
         tx_age=max(0,as_of-last) if last is not None and last<=as_of else None
         report_age=as_of-r["battery_pct_at"] if r["battery_pct_at"] is not None else None
@@ -196,12 +213,43 @@ def activity_view(db,session,rules,now):
         # Current transmission during warmup is useful positive evidence,
         # but do not claim a negative result before full coverage.
         idle_age=max(0,as_of-max(base,last if last is not None else base)) if base is not None else None
-        idle_ready=live and idle_limit is not None and base is not None and coverage>=idle_limit
+        net_recent=not stable or (net in latest and idle_limit is not None and as_of-latest[net]<=idle_limit)
+        idle_ready=live and net_recent and not adaptive_wait and idle_limit is not None and base is not None and coverage>=idle_limit
         idle_status=("disabled" if idle_limit is None else "capture_unavailable" if not live else
-                     "network_unobserved" if base is None else "warming_up" if not idle_ready else
+                     "network_unobserved" if base is None else "learning" if adaptive_wait else "network_unobserved" if not net_recent else "warming_up" if not idle_ready else
                      "inactive" if idle_age>=idle_limit else "active")
         battery_status=("not_identified" if not battery else "unknown" if r["battery_pct"] is None else
                         "stale" if not fresh else "low" if low else "ok")
+        r["battery_report_age_seconds"]=max(0,as_of-r["last_battery_report"]) if r.get("last_battery_report") is not None else None
+        rpt=r.get("last_battery_report")
+        r["transmission_learning"]=tx_stats
+        r["battery_learning"]=battery_stats
+        r["expected_next_transmission"]=last+tx_stats["expected_interval_seconds"] if last is not None and tx_stats.get("expected_interval_seconds") else None
+        r["expected_next_battery_report"]=rpt+battery_stats["expected_interval_seconds"] if rpt is not None and battery_stats.get("expected_interval_seconds") else None
+        report_limit=over.get("battery_missing_hours",rules["battery_missing_hours"])
+        if "battery_missing_hours" not in over and battery_stats.get("alert_interval_seconds") is not None and report_limit is not None:
+            report_limit=battery_stats["alert_interval_seconds"]/3600
+        report_limit=report_limit*3600 if report_limit is not None else None
+        failure=r.get("last_decode_failure")
+        report_base=max(base,rpt or base) if base is not None else None
+        if report_base is not None and failure is not None:
+            report_base=max(report_base,failure)
+        r["battery_missing_threshold_seconds"]=report_limit
+        r["battery_missing_seconds"]=max(0,as_of-report_base) if report_base is not None else None
+        r["battery_missing_ready"]=bool(stable and battery and live and report_limit is not None and rpt is not None
+            and report_base is not None and coverage>=report_limit and over.get("event_driven") is not True
+            and net in latest and as_of-latest[net]<=report_limit
+            and (battery_stats["status"]=="learned" or "battery_missing_hours" in over))
+        r["battery_critical_threshold_pct"]=over.get("battery_critical_pct",rules["battery_critical_pct"])
+        r["battery_very_missing_threshold_seconds"]=(over.get("battery_very_missing_hours",rules["battery_very_missing_hours"]) or 0)*3600 or None
+        r["extended_inactivity_threshold_seconds"]=(over.get("extended_inactivity_hours",rules["extended_inactivity_hours"]) or 0)*3600 or None
+
+        r["analytics"]=battery_analytics.analyze(db,stable,key,session["id"],as_of)
+        r["rapid_discharge_threshold"]=over.get("rapid_discharge_pct_per_day",rules["rapid_discharge_pct_per_day"])
+        r["battery_low_fresh"]=r.get("battery_low_at") is not None and 0<=as_of-r["battery_low_at"]<=rules["battery_max_age_hours"]*3600
+        if r.get("battery_low")==1 and r["battery_low_fresh"]:
+            battery_status="low"
+        r["metadata"]=json.loads(r.pop("metadata_json",None) or "{}")
         r.update(network_name=names.get(net,net),battery_powered=battery,
                  battery_evidence="configured" if "battery_powered" in over else "exporter" if r["power_source"] else "observed" if has_battery_report else "unknown",
                  battery_status=battery_status,battery_age_seconds=report_age,battery_fresh=fresh,

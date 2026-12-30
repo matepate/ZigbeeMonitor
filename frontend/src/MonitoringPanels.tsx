@@ -3,6 +3,7 @@ import {memo,useEffect,useState} from "react";
 type Row=Record<string,any>;
 const fmt=(n:number|null|undefined,d=1)=>n==null?"—":n.toLocaleString(undefined,{maximumFractionDigits:d});
 const bytes=(n:number|null|undefined)=>{if(n==null)return "—";const u=["B","KiB","MiB","GiB","TiB"];let i=0,v=n;while(v>=1024&&i<u.length-1){v/=1024;i++}return fmt(v,i===0?0:2)+" "+u[i]};
+const voltageLabels:Record<string,string>={preferred:"Preferred voltage",fallback:"Fallback voltage",last_known_preferred:"Last known proprietary voltage (stale)"};
 const stamp=(t:number|null|undefined)=>t==null?"—":new Date(t*1000).toLocaleString();
 const duration=(s:number|null|undefined)=>s==null?"—":s>=86400?fmt(s/86400)+" d":s>=3600?fmt(s/3600)+" h":s>=60?fmt(s/60)+" min":fmt(Math.max(0,s),0)+" s";
 function usePoll(api:string,path:string,interval:number){
@@ -73,15 +74,35 @@ function StoragePanelImpl({api}:{api:string}){
   </section>;
 }
 const batteryLabels:Record<string,string>={not_identified:"Not identified",unknown:"No valid % report",stale:"Stale reading",low:"Low battery",ok:"Normal"};
-const idleLabels:Record<string,string>={disabled:"Not monitored",capture_unavailable:"Capture unavailable",network_unobserved:"Network not observed",warming_up:"Observing",inactive:"Inactive",active:"Active"};
+const idleLabels:Record<string,string>={disabled:"Not monitored",capture_unavailable:"Capture unavailable",network_unobserved:"Network not observed",warming_up:"Observing",learning:"Learning / irregular",inactive:"Inactive",active:"Active"};
 function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
   const {data:d,error}=usePoll(api,"/api/device-monitoring",5000);
   const [network,setNetwork]=useState("all"),[filter,setFilter]=useState("all"),[query,setQuery]=useState("");
+  const [manufacturer,setManufacturer]=useState("all"),[model,setModel]=useState("all");
+  const [selected,setSelected]=useState<Row|null>(null);
+  const [events,setEvents]=useState<Row[]>([]),[historyError,setHistoryError]=useState("");
+  useEffect(()=>{
+    if(!selected){setEvents([]);return}
+    const controller=new AbortController();
+    const key=selected.stable_key||selected.device_key;
+    setEvents([]);setHistoryError("");
+    fetch(api+"/api/battery-history?device_key="+encodeURIComponent(key),{signal:controller.signal})
+      .then(r=>{if(!r.ok)throw Error("Battery history unavailable");return r.json()})
+      .then(r=>{if(!controller.signal.aborted)setEvents(r.events||[])})
+      .catch(e=>{if(!controller.signal.aborted)setHistoryError(String(e))});
+    return ()=>controller.abort();
+  },[api,selected]);
   const all:Row[]=d?.devices||[],cfg=d?.settings;
+  const manufacturers=[...new Set(all.map(r=>r.manufacturer).filter(Boolean))].sort();
+  const models=[...new Set(all.filter(r=>manufacturer==="all"||r.manufacturer===manufacturer).map(r=>r.model_id).filter(Boolean))].sort();
   const matching=all.filter(r=>(network==="all"||r.network_id===network)&&
+    (manufacturer==="all"||r.manufacturer===manufacturer)&&(model==="all"||r.model_id===model)&&
     (filter==="all"||filter==="battery"&&r.battery_powered||filter==="low"&&r.battery_status==="low"||
+     filter==="critical"&&r.battery_fresh&&r.battery_critical_threshold_pct!=null&&r.battery_pct<=r.battery_critical_threshold_pct||
+     filter==="missing"&&r.battery_missing_ready&&r.battery_missing_seconds>=r.battery_missing_threshold_seconds||
      filter==="inactive"&&r.inactivity_status==="inactive"||filter==="unknown"&&r.battery_powered&&["stale","unknown"].includes(r.battery_status))&&
-    (!query||[r.name,r.device_key,r.network_name,r.device_type].join(" ").toLowerCase().includes(query.toLowerCase())));
+    (!query||[r.name,r.device_key,r.stable_key,r.network_name,r.device_type,r.manufacturer,r.model_id].join(" ").toLowerCase().includes(query.toLowerCase())));
+  const selectedLive=selected&&(all.find(r=>r.device_key===selected.device_key)||selected);
   const rows=matching.slice().sort((a,b)=>Number(b.inactivity_status==="inactive")-Number(a.inactivity_status==="inactive")||Number(b.battery_status==="low")-Number(a.battery_status==="low")||a.name.localeCompare(b.name));
   return <section className="panel" id="device-monitoring">
     <div className="panel-head"><div><h2>Battery & device activity</h2><p>Latest observed battery values and source transmissions by coordinator</p></div><small className="monitor-updated">{d?stamp(d.as_of):"Loading devices…"}</small></div>
@@ -99,25 +120,46 @@ function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:st
     {cfg&&<div className="monitor-rule-line"><span>Low battery ≤ {cfg.battery_low_pct==null?"disabled":fmt(cfg.battery_low_pct)+"%"}</span><span>Recovery +{fmt(cfg.battery_recovery_margin_pct)} points</span><span>Report freshness {ageLimit(cfg.battery_max_age_hours)}</span><span>Inactivity ≥ {ageLimit(cfg.inactivity_hours)} · {cfg.inactivity_scope.replaceAll("_"," ")}</span><span className={d?.alerts_enabled?"health-good":"health-muted"}>{d?.alerts_enabled?"Alerts enabled":"Alerts disabled"}</span><small>{Object.keys(cfg.devices||{}).length} device overrides</small></div>}
     <div className="communication-controls">
       <label>Coordinator<select aria-label="Device activity coordinator" value={network} onChange={e=>setNetwork(e.target.value)}><option value="all">All coordinators</option>{(d?.networks||[]).map((n:Row)=><option key={n.id} value={n.id}>{n.name}{n.observed?"":" (not observed)"}</option>)}</select></label>
-      <label>Show<select aria-label="Battery and activity filter" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All known devices</option><option value="battery">Battery devices</option><option value="low">Low battery</option><option value="inactive">Inactive devices</option><option value="unknown">Unknown / stale battery</option></select></label>
+      <label>Show<select aria-label="Battery and activity filter" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All known devices</option><option value="battery">Battery devices</option><option value="low">Low battery</option><option value="critical">Critical battery</option><option value="missing">Missing battery reports</option><option value="inactive">Inactive devices</option><option value="unknown">Unknown / stale battery</option></select></label>
+      <label>Manufacturer<select value={manufacturer} onChange={e=>{setManufacturer(e.target.value);setModel("all")}}><option value="all">All manufacturers</option>{manufacturers.map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+      <label>Model<select value={model} onChange={e=>setModel(e.target.value)}><option value="all">All models</option>{models.map(x=><option key={x} value={x}>{x}</option>)}</select></label>
       <label className="communication-grow">Find device<input className="alert-search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Name, address or coordinator"/></label>
     </div>
-    <div className="table-wrap monitor-device-table"><table><thead><tr><th>Device</th><th>Battery</th><th>Last percentage report</th><th>Voltage</th><th>Last transmission</th><th>Activity / threshold</th><th>Investigation</th></tr></thead><tbody>
+    <div className="table-wrap monitor-device-table"><table><thead><tr><th>Device</th><th>Battery</th><th>Last battery report</th><th>Voltage</th><th>Last transmission</th><th>Activity / threshold</th><th>Investigation</th></tr></thead><tbody>
       {rows.map(r=><tr key={r.device_key}>
-        <td><strong>{r.name}</strong><small className="subline">{r.network_name} · {r.device_type.replaceAll("_"," ")}</small><small className="subline mono">{r.device_key}</small></td>
+        <td><strong>{r.name}</strong><small className="subline">{r.network_name} · {r.device_type.replaceAll("_"," ")}</small><small className="subline mono">{r.stable_key||r.device_key}</small><small className="subline">{[r.manufacturer,r.model_id,r.metadata?.software_build_id].filter(Boolean).join(" · ")}</small></td>
         <td><div className={r.battery_status==="low"?"health-poor":r.battery_status==="stale"?"health-warn":""}><strong>{r.battery_pct==null?"—":fmt(r.battery_pct)+"%"}</strong></div>
           {r.battery_pct!=null&&<Progress value={r.battery_pct} color={r.battery_status==="low"?"#ed8282":r.battery_status==="stale"?"#91a4b7":"#54c6a5"}/>}
-          <small className="subline">{batteryLabels[r.battery_status]||r.battery_status} · {r.battery_evidence}</small>{r.battery_powered&&<small className="subline">Limit {r.battery_threshold_pct==null?"off":fmt(r.battery_threshold_pct)+"%"}</small>}</td>
-        <td>{stamp(r.battery_pct_at)}<small className="subline">{duration(r.battery_age_seconds)}{r.battery_age_seconds!=null?" ago":""}</small></td>
-        <td>{r.battery_voltage_v==null?"—":fmt(r.battery_voltage_v)+" V"}<small className="subline">{stamp(r.battery_voltage_at)}</small></td>
-        <td>{stamp(r.last_tx)}<small className="subline">{r.last_tx==null?"Not observed":duration(r.last_tx_age_seconds)+" ago"}</small></td>
+          <small className="subline">{batteryLabels[r.battery_status]||r.battery_status} · {r.battery_evidence}</small><small className="subline">{[r.percentage_source,r.percentage_decoder,r.percentage_experimental?"experimental":null].filter(Boolean).join(" · ")}</small>{r.battery_low===1&&<small className="subline health-poor">Battery-low alarm</small>}{r.battery_powered&&<small className="subline">Limit {r.battery_threshold_pct==null?"off":fmt(r.battery_threshold_pct)+"%"}</small>}</td>
+        <td>{stamp(r.last_battery_report??r.battery_pct_at)}<small className="subline">{duration(r.battery_report_age_seconds??r.battery_age_seconds)} ago</small><small className="subline">Next {stamp(r.expected_next_battery_report)}</small><small className="subline">Changed {stamp(r.last_battery_change)}</small></td>
+        <td>{r.battery_voltage_v==null?"—":fmt(r.battery_voltage_v*1000,0)+" mV"}<small className="subline">{stamp(r.battery_voltage_at)}</small><small className="subline">{r.voltage_decoder}</small>{voltageLabels[r.voltage_source_status]&&<small className="subline">{voltageLabels[r.voltage_source_status]}</small>}</td>
+        <td>{stamp(r.last_tx)}<small className="subline">{r.last_tx==null?"Not observed":duration(r.last_tx_age_seconds)+" ago"}</small><small className="subline">Next {stamp(r.expected_next_transmission)}</small></td>
         <td><span className={r.inactivity_status==="inactive"?"tag alert-open":r.inactivity_status==="active"?"tag known":"tag"}>{idleLabels[r.inactivity_status]||r.inactivity_status}</span><small className="subline">Limit {duration(r.inactivity_threshold_seconds)}</small>
           {r.inactivity_status==="warming_up"&&<small className="subline">Coverage {duration(r.coverage_seconds)}</small>}</td>
-        <td><button className="graph-button" onClick={()=>onOpenHistory(r.device_key,undefined,3600,d?.session?.id)}>Device history</button></td>
+        <td><button className="graph-button" onClick={()=>setSelected(r)}>Battery detail</button><button className="graph-button" onClick={()=>onOpenHistory(r.device_key,undefined,3600,d?.session?.id)}>Device history</button></td>
       </tr>)}
       {!rows.length&&<tr><td colSpan={7} className="empty">{d?(all.length?"No matching devices.":"No known devices in the latest capture inventory."):"Loading…"}</td></tr>}
     </tbody></table></div>
-    <p className="footnote">Battery percentage is reported by the device; voltage is not converted into a guessed percentage. Inactivity means no captured source frames, including MAC-only polls; a device can be working but asleep or outside receiver range. A network must be observed and the capture must cover the entire configured window. State survives packet pruning, but resets on new captures to avoid short-address reuse. Alert rules are configured in <code>config/alerts.json</code>.</p>
+    {selectedLive&&<div className="monitor-detail">
+      <div className="panel-head"><div><h3>{selectedLive.name} · battery detail</h3><small>{selectedLive.stable_key||selectedLive.device_key}</small></div><button className="graph-button" onClick={()=>setSelected(null)}>Close</button></div>
+      <div className="monitor-storage-grid">
+        {["transmission","battery"].map(kind=>{const l=selectedLive[kind+"_learning"]||{};return <div className="monitor-card" key={kind}><span>{kind==="transmission"?"Transmission cadence":"Battery report cadence"}</span><strong>{l.status||"Unavailable"}</strong><Progress value={(l.progress||0)*100} color="#54c6a5"/><small>{fmt((l.progress||0)*100,0)}% learning · {l.count||0} intervals</small><small>Median {duration(l.median_seconds)} · mean {duration(l.average_seconds)} · maximum {duration(l.maximum_seconds)}</small></div>})}
+        <div className="monitor-card"><span>Battery lifetime estimate</span><strong>{selectedLive.analytics?.remaining_days==null?"Not enough evidence":fmt(selectedLive.analytics.remaining_days)+" days"}</strong><small>Confidence {selectedLive.analytics?.confidence||"unknown"} · {selectedLive.analytics?.days||0} observed days</small><small>{selectedLive.analytics?.reason}</small><small>Discharge {fmt(selectedLive.analytics?.discharge_pct_per_day,2)} %/day</small><small>Possible replacement {stamp(selectedLive.analytics?.replacement_at)}</small></div>
+      </div>
+      {historyError&&<p className="alert">{historyError}</p>}
+      {events.some(e=>e.battery_pct!=null)&&<div className="monitor-battery-chart"><svg viewBox="0 0 640 160" role="img" aria-label="Historical reported and estimated battery percentage">
+        {[0,25,50,75,100].map(v=><g key={v}><line x1="30" x2="630" y1={145-v*1.3} y2={145-v*1.3} stroke="#526072" opacity=".4"/><text x="0" y={149-v*1.3} fill="currentColor" fontSize="10">{v}%</text></g>)}
+        {events.filter(e=>e.battery_pct!=null).map((e,i)=><circle key={i} cx={30+600*(e.timestamp-events[0].timestamp)/Math.max(1,events[events.length-1].timestamp-events[0].timestamp)} cy={145-e.battery_pct*1.3} r="3" fill={e.percentage_source==="estimated"?"#e1b45c":"#54c6a5"}/>)}
+      </svg><small>Green: reported · gold: estimated · {stamp(events[0].timestamp)} — {stamp(events[events.length-1].timestamp)}</small></div>}
+      {events.some(e=>e.battery_voltage_mv!=null)&&(()=>{const voltages=events.filter(e=>e.battery_voltage_mv!=null),min=Math.min(...voltages.map(e=>e.battery_voltage_mv)),max=Math.max(...voltages.map(e=>e.battery_voltage_mv)),extent=Math.max(100,max-min),lower=min-(extent-(max-min))/2;
+        return <div className="monitor-battery-chart"><svg viewBox="0 0 640 160" role="img" aria-label="Historical battery voltage in millivolts">
+        {[0,1,2,3,4].map(i=><g key={i}><line x1="52" x2="630" y1={145-i*32} y2={145-i*32} stroke="#526072" opacity=".4"/><text x="0" y={149-i*32} fill="currentColor" fontSize="10">{fmt(lower+i*extent/4,0)}</text></g>)}
+        {voltages.map((e,i)=><circle key={i} cx={52+578*(e.timestamp-events[0].timestamp)/Math.max(1,events[events.length-1].timestamp-events[0].timestamp)} cy={145-(e.battery_voltage_mv-lower)/extent*128} r="3" fill={e.voltage_preference_seconds?"#54c6a5":"#70a9e3"}/>)}
+        </svg><small>Battery voltage (mV) · green: preferred source · blue: other source · {stamp(events[0].timestamp)} — {stamp(events[events.length-1].timestamp)}</small></div>})()}
+      <div className="table-wrap"><table><thead><tr><th>Report</th><th>Percentage</th><th>Voltage</th><th>Alarm / state</th><th>Decoder</th></tr></thead><tbody>{events.slice(-40).reverse().map(e=><tr key={e.id}><td>{stamp(e.timestamp)}</td><td>{e.battery_pct==null?"—":fmt(e.battery_pct)+"%"} {e.percentage_source}</td><td>{e.battery_voltage_mv==null?"—":fmt(e.battery_voltage_mv)+" mV"}</td><td>{e.battery_low==null?"—":e.battery_low?"Low":"Clear"} {e.battery_state}</td><td>{e.decoder}{e.experimental?" (experimental)":""}{e.voltage_preference_seconds?" (preferred voltage)":""}</td></tr>)}</tbody></table></div>
+      {!events.length&&!historyError&&<p className="empty">No retained battery events.</p>}
+    </div>}
+    <p className="footnote">IEEE-identified devices retain state and learned intervals across restarts. Legacy maps retain session-local state. Unknown readings stay unknown; voltage-derived estimates are separate from reported percentages. Learning cannot prove that the sniffer received every packet. Alert rules are configured in <code>config/alerts.json</code>.</p>
   </section>;
 }
 export const StoragePanel=memo(StoragePanelImpl);

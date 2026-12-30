@@ -30,10 +30,12 @@ from typing import Any
 if __package__:
     from .retention import load_policy, prune_pcaps, prune_database, PcapRecorder, check_free, page_usage, MIB
     from .analyzer import DeviceResolver, StatsStore, normalize_packet
+    from .battery_decoders import DecoderRegistry, load_definitions
     from .zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
 else:
     from retention import load_policy, prune_pcaps, prune_database, PcapRecorder, check_free, page_usage, MIB
     from analyzer import DeviceResolver, StatsStore, normalize_packet
+    from battery_decoders import DecoderRegistry, load_definitions
     from zigbee_keys import create_tshark_key_config, load_network_keys, key_redactor
 
 STOP = threading.Event()
@@ -174,6 +176,8 @@ def run_locked(args: argparse.Namespace, policy: dict, recording: bool, managed_
     if not device_map:
         log(f"WARNING: Device map not found at {args.device_map}; device names will not be resolved.")
     resolver = DeviceResolver(device_map)
+    decoder_registry = DecoderRegistry(load_definitions(getattr(args,"battery_decoders",Path("config/battery_decoders.json"))))
+    log(f"Battery decoder registry: {len(decoder_registry.definitions)} custom definitions loaded.")
     if device_map:
         type_map = Path(str(device_map) + ".types.tsv")
         if type_map.is_file():
@@ -327,7 +331,7 @@ def run_locked(args: argparse.Namespace, policy: dict, recording: bool, managed_
                         item = json.loads(raw_line)
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         item = {}
-                    normalized = normalize_packet(item, args.channel) if isinstance(item, dict) else None
+                    normalized = normalize_packet(item, args.channel, resolver, decoder_registry) if isinstance(item, dict) else None
                     if normalized is not None:
                         resolved = resolver.resolve_packet(normalized)
                         store.add(normalized, resolved)
@@ -405,6 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stats-interval", type=float, default=5.0, help="Terminal packet count interval")
     parser.add_argument("--device-map", type=Path, default=Path("data/zigbee_devices.tsv"), help="EPID/PAN/NWK TSV exported by export_zigbee_epid.py")
     parser.add_argument("--database", type=Path, default=Path("data/zigbee_monitor.sqlite3"), help="SQLite statistics database")
+    parser.add_argument("--battery-decoders", type=Path, default=Path("config/battery_decoders.json"), help="Validated optional fingerprint decoder definitions")
     parser.add_argument("--keys-file", type=Path, default=Path("config/zigbee_keys.json"), help="Per-network Zigbee NWK/link keys JSON file (optional)")
     return parser
 

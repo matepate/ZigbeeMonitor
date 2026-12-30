@@ -234,6 +234,24 @@ def prune_database(db, policy: dict, *, now=None, batches=12, batch_size=1000):
     size_limit = policy["max_size_mib"]*MIB
     rows_limit = policy["max_rows"]
     cutoff = now-age if age else None
+    has_battery=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='battery_events'").fetchone()
+    if has_battery:
+        # Keep normalized telemetry under the same age policy, and an
+        # independent row ceiling. Learned/current compact state is exempt.
+        battery_count=db.execute("SELECT COUNT(*) FROM battery_events").fetchone()[0] if rows_limit else 0
+        for _ in range(batches):
+            excess=max(0,battery_count-rows_limit) if rows_limit else 0
+            if excess:
+                candidates=db.execute("SELECT id FROM battery_events ORDER BY timestamp,id LIMIT ?",(min(batch_size,excess),)).fetchall()
+            elif cutoff is not None:
+                candidates=db.execute("SELECT id FROM battery_events WHERE timestamp<? ORDER BY timestamp,id LIMIT ?",(cutoff,batch_size)).fetchall()
+            else:
+                break
+            if not candidates:
+                break
+            with db:
+                db.executemany("DELETE FROM battery_events WHERE id=?",candidates)
+            battery_count-=len(candidates)
     count = db.execute("SELECT COUNT(*) FROM packets").fetchone()[0] if rows_limit else 0
     removed = sessions = 0
     for _ in range(batches):
@@ -261,6 +279,15 @@ def prune_database(db, policy: dict, *, now=None, batches=12, batch_size=1000):
                               WHERE id=?""",((math.nextafter(ts,math.inf),sid) for sid,ts in bounds.items()))
         count -= len(candidates)
         removed += len(candidates)
+    if has_battery and size_limit:
+        for _ in range(batches):
+            if page_usage(db)[0]<=size_limit:
+                break
+            candidates=db.execute("SELECT id FROM battery_events ORDER BY timestamp,id LIMIT ?",(batch_size,)).fetchall()
+            if not candidates:
+                break
+            with db:
+                db.executemany("DELETE FROM battery_events WHERE id=?",candidates)
     # Delete empty closed sessions (and their map/type snapshots) only when
     # their history was actually pruned, or age policy expired the session.
     # Preserve latest session, even if it is stopped and contains zero frames.

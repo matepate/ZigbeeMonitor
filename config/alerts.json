@@ -23,6 +23,15 @@
     "battery_max_age_hours": 168,
     "inactivity_hours": 24,
     "inactivity_scope": "all",
-    "devices": {}
-  }
+    "devices": {},
+    "learning_days": 14,
+    "minimum_interval_samples": 8,
+    "interval_multiplier": 3,
+    "battery_critical_pct": 10,
+    "battery_missing_hours": 72,
+    "battery_very_missing_hours": 168,
+    "extended_inactivity_hours": 72,
+    "networks": {}
+  },
+  "cooldown_seconds": 300
 }

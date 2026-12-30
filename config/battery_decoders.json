@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "definitions": [
+    {
+      "name": "lumi-sen-ill-mgl01-fcc0",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sen_ill.mgl01",
+      "cluster": 64704,
+      "attribute": 247,
+      "field": "zbee_zcl.attr.ostr",
+      "tag": 1,
+      "output": "battery_voltage_mv",
+      "raw_min": 1500,
+      "raw_max": 4500,
+      "enabled": true,
+      "experimental": false,
+      "voltage_preference_seconds": 10800
+    }
+  ]
+}

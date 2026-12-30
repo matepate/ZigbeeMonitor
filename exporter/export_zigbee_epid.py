@@ -218,6 +218,27 @@ def get_device_name(device, ieee_raw, ieee_normalized, assigned_name=None, inclu
     return " / ".join(primary) or model or clean_name(ieee_raw)
 
 
+def device_metadata(device, epid, pan, nwk, ieee, instance, assigned, display_name):
+    """Export only explicit inventory facts. Never infer chemistry or firmware."""
+    def value(*keys):
+        for key in keys:
+            v = device.get(key)
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip():
+                return clean_name(v)
+        return None
+    return {
+        "extpanid": epid, "ieee": ieee, "pan_id": f"{pan:04x}", "nwk": f"{nwk:04x}",
+        "name": display_name, "coordinator": instance, "iobroker_name": assigned,
+        "manufacturer": value("manufName", "manufacturerName", "manufacturer"),
+        "model_id": value("modelId", "modelID"),
+        "commercial_model": value("commercialModel", "commercialModelName"),
+        "firmware": value("firmwareVersion", "firmware"),
+        "software_build_id": value("softwareBuildID", "softwareBuildId"),
+        "power_source": value("powerSource"),
+        "battery_type": value("batteryType", "batteryChemistry"),
+    }
+
+
 def default_plugin_dir():
     # Wireshark's usual per-user Linux plugin directory.
     return Path.home() / ".local" / "lib" / "wireshark" / "plugins"
@@ -259,6 +280,7 @@ def main():
     devices = defaultdict(list)
     device_types = defaultdict(set)
     power_sources = defaultdict(set)
+    metadata = []
     total_devices = 0
     network_count = 0
 
@@ -314,6 +336,9 @@ def main():
                         power_sources[(epid,pan_id,nwk)].add("battery")
                     elif power.startswith("mains") or power in ("dc source","dc"):
                         power_sources[(epid,pan_id,nwk)].add("mains")
+                    if nwk < 0xfff8:
+                        metadata.append(device_metadata(device, epid, pan_id, nwk, ieee,
+                                                        instances.get(source, source), assigned, display_name))
                     source_count += 1
                     total_devices += 1
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -361,6 +386,11 @@ def main():
             for source in sorted(sources):
                 out.write(f"{epid}\t{pan:04x}\t{nwk:04x}\t{source}\n")
     print(f"Power sources: {power_path} ({len(power_sources)} addresses)")
+    metadata_path = Path(str(output_path) + ".metadata.json")
+    if not args.types_only:
+        metadata_path.write_text(json.dumps({"schema_version": 1, "devices": metadata},
+                                            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Device metadata: {metadata_path} ({len(metadata)} records)")
 
     print()
     print(f"Exported {total_devices} devices")

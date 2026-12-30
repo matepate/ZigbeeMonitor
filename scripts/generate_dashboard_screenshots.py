@@ -34,6 +34,15 @@ def seed(directory: Path):
     mapping.write_text("".join(f"{e}\t{p:04x}\t{a:04x}\t{n}\n" for e,p,devices in networks for a,n,t in devices))
     Path(str(mapping)+".types.tsv").write_text("".join(f"{e}\t{p:04x}\t{a:04x}\t{t}\n" for e,p,devices in networks for a,n,t in devices))
     Path(str(mapping)+".power.tsv").write_text("".join(f"{e}\t{p:04x}\t{a:04x}\tbattery\n" for e,p,devices in networks for a,n,t in devices if t=="end_device"))
+    metadata=[]
+    demo_models={0x1a62:("LUMI","lumi.weather"),0x1a63:("IKEA of Sweden","TRADFRI remote control")}
+    for e,p,devices in networks:
+        for a,n,t in devices:
+            if t=="end_device":
+                manufacturer,model=demo_models[p]
+                metadata.append({"extpanid":e,"pan_id":f"{p:04x}","nwk":f"{a:04x}",
+                                 "ieee":f"00158d{p:04x}{a:06x}","name":n,"manufacturer":manufacturer,"model_id":model})
+    Path(str(mapping)+".metadata.json").write_text(json.dumps({"schema_version":1,"devices":metadata}))
     policy=copy.deepcopy(RETENTION_DEFAULT);policy["enabled"]=True
     (directory/"retention.json").write_text(json.dumps(policy))
     pcap_dir=directory/"captures";pcap_dir.mkdir()
@@ -64,6 +73,15 @@ def seed(directory: Path):
         packet=normalize_packet({"layers":fields},11)
         store.add(packet,resolver.resolve_packet(packet))
 
+    # Sample history is synthetic and clearly documented as such.
+    store.db.execute("UPDATE capture_sessions SET activity_observed_since=? WHERE id=?",(now-17*86400,store.session_id))
+    for day in range(16,0,-1):
+        for pan,base in ((0x1a62,29),(0x1a63,164)):
+            add(now-day*86400,pan,0x1111,0,0x1111,0,8000+day,{"zbee_aps.cluster":1,
+                "zbee_zcl.cmd.id":10,"zbee_zcl.dir":True,
+                "zbee_zcl_general.power_config.attr.batt_percentage":base+day*2,
+                "zbee_zcl_general.power_config.attr.batt_voltage":25 if pan==0x1a62 else 30})
+    store.db.execute("UPDATE capture_sessions SET activity_observed_since=? WHERE id=?",(start,store.session_id))
     for bucket in range(31):
         begin=start+bucket*30
         available=min(29.5,now-begin-2)
@@ -211,6 +229,10 @@ def main():
                 assert page.locator("#device-monitoring tbody tr").count()==1
                 filters.select_option("all")
                 page.locator('select[aria-label="Device activity coordinator"]').select_option("all")
+                page.locator("#device-monitoring tbody tr").filter(has_text="Living room sensor").get_by_role("button",name="Battery detail").click()
+                page.locator(".monitor-detail .monitor-battery-chart").wait_for(timeout=10000)
+                shot(page.locator(".monitor-detail"),"19-adaptive-battery-detail")
+                page.locator(".monitor-detail").get_by_role("button",name="Close").click()
                 if args.new_panels_only:
                     print("Browser page errors:",errors,flush=True)
                     browser.close()

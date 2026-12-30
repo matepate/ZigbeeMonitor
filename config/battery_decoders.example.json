@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "definitions": [
+    {
+      "name": "lumi-sen-ill-mgl01-fcc0",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.sen_ill.mgl01",
+      "cluster": 64704,
+      "attribute": 247,
+      "field": "zbee_zcl.attr.ostr",
+      "tag": 1,
+      "output": "battery_voltage_mv",
+      "raw_min": 1500,
+      "raw_max": 4500,
+      "enabled": true,
+      "experimental": false,
+      "voltage_preference_seconds": 10800
+    },
+    {
+      "name": "lumi-weather-ff01-tag1",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.weather",
+      "cluster": 0,
+      "attribute": 65281,
+      "field": "zbee_zcl.attr.ostr",
+      "tag": 1,
+      "output": "battery_voltage_mv",
+      "raw_min": 1500,
+      "raw_max": 4500,
+      "enabled": false,
+      "experimental": true
+    },
+    {
+      "name": "lumi-motion-fcc0-candidate",
+      "kind": "xiaomi_tagged",
+      "manufacturer": "LUMI",
+      "model_id": "lumi.motion.ac02",
+      "cluster": 64704,
+      "attribute": 247,
+      "field": "zbee_zcl.attr.ostr",
+      "tag": 1,
+      "output": "battery_voltage_mv",
+      "raw_min": 1500,
+      "raw_max": 4500,
+      "enabled": false,
+      "experimental": true
+    },
+    {
+      "name": "tuya-fingerprint-placeholder",
+      "kind": "tuya",
+      "manufacturer": "REPLACE_WITH_EXACT_MANUFACTURER",
+      "model_id": "TS0601",
+      "cluster": 61184,
+      "field": "data.data",
+      "commands": [
+        1,
+        2
+      ],
+      "datapoint": 4,
+      "dp_type": 2,
+      "output": "battery_pct",
+      "raw_max": 100,
+      "enabled": false,
+      "experimental": true
+    },
+    {
+      "name": "ikea-firmware-placeholder",
+      "kind": "standard_scale",
+      "manufacturer": "IKEA of Sweden",
+      "model_id": "TRADFRI remote control",
+      "software_build_id": "REPLACE_WITH_VERIFIED_BUILD",
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 1,
+      "raw_max": 100,
+      "enabled": false,
+      "experimental": true
+    }
+  ]
+}

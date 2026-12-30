@@ -32,7 +32,8 @@ if __package__:
     from .network_health import network_health
     from .airtime_history import frame_airtime_ms
     from .alerts import AlertStore, AlertMonitor, read_config
-    from .device_monitor import read_activity
+    from .device_monitor import read_activity, KEY
+    from .battery_history import history as battery_history
     from .storage_status import storage_status
     from .mqtt_alerts import MQTTPublisher
     from .retry_metadata import RETRY_COLUMNS
@@ -45,7 +46,8 @@ else:
     from network_health import network_health
     from airtime_history import frame_airtime_ms
     from alerts import AlertStore, AlertMonitor, read_config
-    from device_monitor import read_activity
+    from device_monitor import read_activity, KEY
+    from battery_history import history as battery_history
     from storage_status import storage_status
     from mqtt_alerts import MQTTPublisher
     from retry_metadata import RETRY_COLUMNS
@@ -616,6 +618,21 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
         result=read_activity(repo.db_path,cfg["device_monitoring"],time.time())
         result["alerts_enabled"]=cfg["enabled"] and enable_alert_monitor
         return result
+
+    @app.get("/api/battery-history")
+    def device_battery_history(device_key: str, session_id: int | None = None, limit: int = Query(500,ge=1,le=5000)):
+        if not KEY.fullmatch(device_key):
+            raise HTTPException(422,"Expected EPID:IEEE or EPID:PAN:NWK")
+        if not repo.db_path.exists():
+            return {"device_key":device_key,"events":[]}
+        with closing(open_db(repo.db_path)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='capture_sessions'").fetchone():
+                return {"device_key":device_key,"events":[]}
+            if session_id is None:
+                row=db.execute("SELECT MAX(id) FROM capture_sessions").fetchone()
+                session_id=row[0]
+            events=battery_history(db,device_key,session_id,limit)
+        return {"device_key":device_key,"events":events}
 
     @app.get("/api/alerts")
     def alerts(limit: int = Query(100,ge=1,le=500)):

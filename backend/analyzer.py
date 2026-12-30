@@ -8,20 +8,24 @@ import json
 import re
 import sqlite3
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, OrderedDict
 from pathlib import Path
 from typing import Any
 
 if __package__:
+    from .inventory import load_metadata, normalize_ieee
+    from .battery_decoders import DecoderRegistry, legacy_battery
     from .retention import ensure_schema
     from .device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
-    from .message_types import MESSAGE_COLUMNS, classify_message
+    from .message_types import MESSAGE_COLUMNS, classify_message, Fields
     from .topology_metadata import extract_topology
     from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
+    from inventory import load_metadata, normalize_ieee
+    from battery_decoders import DecoderRegistry, legacy_battery
     from retention import ensure_schema
     from device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
-    from message_types import MESSAGE_COLUMNS, classify_message
+    from message_types import MESSAGE_COLUMNS, classify_message, Fields
     from topology_metadata import extract_topology
     from retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 
@@ -115,7 +119,7 @@ def parse_timestamp(value: Any) -> float | None:
         return None
 
 
-def normalize_packet(packet: dict, channel: int) -> dict | None:
+def normalize_packet(packet: dict, channel: int, resolver=None, decoder_registry=None) -> dict | None:
     """Normalize a TShark EK packet, whose protocol layers are nested."""
     layers = packet.get("layers")
     if layers is None:
@@ -149,9 +153,8 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
             "wpan_wpan_fcs_valid", "wpan.fcs_valid"
         ))
 
-    return {
+    result = {
         **classify_message(layers),
-        "battery": extract_battery(layers),
         **extract_retry_metadata(layers),
         "topology_metadata": extract_topology(layers, parse_int),
         "timestamp": timestamp if timestamp is not None else time.time(),
@@ -166,6 +169,8 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
         "src_nwk": src_nwk,
         "dst_nwk": dst_nwk,
         "src_mac16": src_mac16,
+        "src_nwk_ieee": normalize_ieee(get_field(layers, "zbee_nwk_zbee_nwk_src64", "zbee_nwk.src64")),
+        "src_mac_ieee": normalize_ieee(get_field(layers, "wpan_wpan_src64", "wpan.src64")),
         "dst_mac16": dst_mac16,
         "nwk_frame_type": optional_text(get_field(
             layers, "zbee_nwk_zbee_nwk_fc_type", "zbee_nwk.fc.type",
@@ -178,8 +183,14 @@ def normalize_packet(packet: dict, channel: int) -> dict | None:
         "fcs_status": fcs_status,
         "has_expert_info": bool(expert),
         "is_truncated": bool(frame_len is not None and cap_len is not None and cap_len < frame_len),
-        "is_malformed": bool(frame_len is not None and cap_len is not None and cap_len < frame_len),
+        "is_malformed": bool(frame_len is not None and cap_len is not None and cap_len < frame_len) or Fields(layers).protocol("_ws.malformed"),
     }
+ 
+    metadata = resolver.resolve_packet(result)["source"].get("metadata") if resolver else None
+    invalid_battery_frame = result["is_malformed"] or result["is_truncated"] or str(result["fcs_status"]).lower().strip() in ("false","0","bad","invalid","incorrect")
+    result["battery_events"] = [] if invalid_battery_frame else (decoder_registry or DecoderRegistry()).decode(layers,metadata)
+    result["battery"] = legacy_battery(result["battery_events"])
+    return result
 
 
 class DeviceResolver:
@@ -190,10 +201,12 @@ class DeviceResolver:
         self.names = defaultdict(list)
         self.device_types = defaultdict(set)
         self.power_sources = defaultdict(set)
+        self.metadata = {}
         if map_path:
             self.load(map_path)
             self.load_types(Path(str(map_path) + ".types.tsv"))
             self.load_power(Path(str(map_path) + ".power.tsv"))
+            self.metadata = load_metadata(Path(str(map_path) + ".metadata.json"), self.names)
 
     @staticmethod
     def parse_hex(value: str, bits: int) -> int:
@@ -324,6 +337,16 @@ class DeviceResolver:
                 result["device_key"] = f'{result["epid"]}:{pan:04x}:{address:04x}'
             else:
                 result["device_key"] = None
+            if result["status"] == "known":
+                metadata = self.metadata.get((result["epid"],pan,address))
+                if metadata and nwk_key == "src_nwk":
+                    observed_ieee = (packet.get("src_nwk_ieee") or (packet.get("src_mac_ieee") if nwk==short else None)) if nwk is not None else packet.get("src_mac_ieee")
+                    if observed_ieee and observed_ieee != metadata["ieee"]:
+                        metadata = None
+                        result["identity_conflict"] = True
+                if metadata:
+                    result["metadata"] = metadata
+                    result["stable_key"] = metadata["stable_key"]
             return result
 
         return {
@@ -424,6 +447,7 @@ class StatsStore:
         initialize_inventory(self.db,self.session_id,resolver)
         self.db.commit()
         self.counters = Counter()
+        self.recent_activity_frames = OrderedDict()
 
     def _ensure_column(self, name: str, sql_type: str) -> None:
         columns = {
@@ -461,7 +485,24 @@ class StatsStore:
                 *(packet.get(column) for column in RETRY_COLUMNS),
             ),
         )
-        update_activity(self.db,self.session_id,packet,src,net)
+        # A strong MAC fingerprint identifies likely repeats only within one
+        # second; retain all packets for existing retry and airtime metrics.
+        duplicate=False
+        if packet.get("mac_fcs") and packet.get("mac_seq") is not None and packet.get("src_mac16") is not None:
+            fingerprint=(epid,packet.get("pan_id"),packet["src_mac16"],packet.get("dst_mac16"),
+                         packet["mac_seq"],packet.get("frame_length"),packet["mac_fcs"])
+            ts=packet["timestamp"]
+            prev=self.recent_activity_frames.get(fingerprint)
+            duplicate=prev is not None and 0<=ts-prev<=1
+            if prev is None or ts>prev:
+                self.recent_activity_frames[fingerprint]=ts
+                self.recent_activity_frames.move_to_end(fingerprint)
+            while len(self.recent_activity_frames)>2048:
+                self.recent_activity_frames.popitem(last=False)
+        if not duplicate:
+            if self.heartbeat_enabled and time.time()-self.last_heartbeat>30:
+                self.flush()
+            update_activity(self.db,self.session_id,packet,src,net)
         self.counters["packets"] += 1
         self.counters[f"source_{src['status']}"] += 1
         if packet["is_malformed"]:

@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 
-type Metric="airtime_pct"|"retry_pct"|"hop_changes"|"advertised_changes"|"battery_pct"|"inactivity_seconds";
+type Metric="airtime_pct"|"retry_pct"|"hop_changes"|"advertised_changes"|"battery_pct"|"inactivity_seconds"|"battery_critical_pct"|"ias_battery_low"|"battery_missing_seconds"|"battery_very_missing_seconds"|"extended_inactivity_seconds"|"rapid_discharge"|"battery_replacement";
 type Scope="channel"|"network"|"device";
 type RuleConfig={enabled:boolean;window_seconds:number;settle_seconds:number;raise_after:number;clear_after:number;recovery_ratio:number;min_retry_frames:number;min_route_comparisons:number;min_airtime_frames:number;thresholds:Record<string,number|null>};
 type Measurement={value:number|null;count:number;denominator:number;window_start:number;window_end:number;observed_at?:number|null};
@@ -14,9 +14,9 @@ type Mqtt={enabled:boolean;state:string;config_path:string;host:string|null;port
 type Response={monitor:Monitor;active:Incident[];history:Incident[];active_count:number;mqtt?:Mqtt};
 const stamp=(t?:number|null)=>t==null?"—":new Date(t*1000).toLocaleString();
 const fmt=(v:number|null|undefined)=>v==null?"—":v.toLocaleString(undefined,{maximumFractionDigits:2});
-const value=(v:number|null|undefined,m:Metric)=>v==null?"—":m==="inactivity_seconds"?(v>=3600?fmt(v/3600)+" h":v>=60?fmt(v/60)+" min":fmt(v)+" s"):fmt(v)+(m.endsWith("_pct")?"%":"");
+const value=(v:number|null|undefined,m:Metric)=>v==null?"—":m.endsWith("_seconds")?(v>=3600?fmt(v/3600)+" h":v>=60?fmt(v/60)+" min":fmt(v)+" s"):fmt(v)+(m.endsWith("_pct")?"%":m==="rapid_discharge"?" %/day":"");
 const scopeLabel:Record<Scope,string>={channel:"Channel",network:"Coordinator",device:"Device"};
-const metricLabels:Record<Metric,string>={airtime_pct:"Channel airtime",retry_pct:"MAC repeat rate",hop_changes:"Observed hop changes",advertised_changes:"Advertised path changes",battery_pct:"Low battery",inactivity_seconds:"Device inactivity"};
+const metricLabels:Record<Metric,string>={airtime_pct:"Channel airtime",retry_pct:"MAC repeat rate",hop_changes:"Observed hop changes",advertised_changes:"Advertised path changes",battery_pct:"Low battery",inactivity_seconds:"Device inactivity",battery_critical_pct:"Critical battery",ias_battery_low:"Battery low flag",battery_missing_seconds:"Missing battery report",battery_very_missing_seconds:"Very outdated battery report",extended_inactivity_seconds:"Extended inactivity",rapid_discharge:"Rapid battery discharge",battery_replacement:"Possible battery replacement"};
 const reasons:Record<string,string>={threshold_cleared:"Recovery threshold met",configuration_changed:"Rules changed",disabled:"Monitoring disabled",capture_changed:"Capture changed",capture_ended:"Capture ended"};
 const statusLabels:Record<string,string>={starting:"Starting",monitoring:"Monitoring",warming_up:"Waiting for a complete window",waiting_for_capture:"Waiting for capture",capture_ended:"Capture ended",capture_stale:"Capture heartbeat stale",capture_retention_gap:"Packet window pruned · device state only",disabled:"Disabled",error:"Paused · error"};
 const ruleLabels:Record<string,string>={channel_airtime_pct:"Channel airtime",network_retry_pct:"Coordinator MAC repeat rate",device_retry_pct:"Device MAC repeat rate",network_hop_changes:"Coordinator hop changes",device_hop_changes:"Device hop changes",network_advertised_changes:"Coordinator advertised path changes",device_advertised_changes:"Device advertised path changes"};
@@ -51,7 +51,7 @@ function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string
           const ids=new Set(result.active.map(a=>a.id));
           if(seen.current&&notificationRef.current&&typeof Notification!=="undefined"&&Notification.permission==="granted"){
             for(const a of result.active.filter(a=>!seen.current?.has(a.id))){
-              try{new Notification(`Zigbee: ${a.label}`,{body:`${a.name} · ${value(a.last_value,a.metric)} ${a.metric==="battery_pct"?"≤":"≥"} ${value(a.threshold,a.metric)} · ch ${a.channel}`,tag:`zigbee-alert-${a.id}`});}catch{/* permission may have changed */}
+              try{new Notification(`Zigbee: ${a.label}`,{body:`${a.name} · ${value(a.last_value,a.metric)} ${(a.metric==="battery_pct"||a.metric==="battery_critical_pct")?"≤":"≥"} ${value(a.threshold,a.metric)} · ch ${a.channel}`,tag:`zigbee-alert-${a.id}`});}catch{/* permission may have changed */}
             }
           }
           seen.current=ids;
@@ -66,7 +66,7 @@ function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string
   const filtered=(rows:Incident[])=>rows.filter(a=>(scope==="all"||a.scope===scope)&&(metric==="all"||a.metric===metric)&&
     (!search.trim()||[a.name,a.scope_id,a.network_id,a.session_id,a.label].join(" ").toLowerCase().includes(search.trim().toLowerCase())));
   const active=filtered(data?.active||[]),history=filtered(data?.history||[]);
-  const evidence=(a:Incident)=>a.metric==="battery_pct"?`Report: ${stamp(a.last_measurement.observed_at)}`:a.metric==="inactivity_seconds"?`Last TX: ${stamp(a.last_measurement.observed_at)}`:a.metric==="airtime_pct"?`${fmt(a.last_measurement.count)}/${fmt(a.last_measurement.denominator)} frames with lengths`:
+  const evidence=(a:Incident)=>(a.metric==="battery_pct"||a.metric==="battery_critical_pct")?`Report: ${stamp(a.last_measurement.observed_at)}`:(a.metric==="inactivity_seconds"||a.metric==="extended_inactivity_seconds")?`Last TX: ${stamp(a.last_measurement.observed_at)}`:a.metric==="airtime_pct"?`${fmt(a.last_measurement.count)}/${fmt(a.last_measurement.denominator)} frames with lengths`:
     a.metric==="retry_pct"?`${fmt(a.last_measurement.count)}/${fmt(a.last_measurement.denominator)} eligible frames`:`${fmt(a.last_measurement.count)}/${fmt(a.last_measurement.denominator)} comparisons`;
   const name=(a:Incident)=><><strong>{a.name}</strong><small className="subline">{scopeLabel[a.scope]} · ch {a.channel} · session #{a.session_id}</small><small className="subline mono">{a.scope_id}</small></>;
   const monitorCaption=m?.status==="monitoring"&&m.usable_rules===0?"Monitoring · insufficient evidence":statusLabels[m?.status||"starting"]||m?.status||"Starting";
@@ -98,7 +98,7 @@ function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string
     <div className="graph-list-head"><h3>Active incidents</h3><span>{active.length} shown</span></div>
     {active.length?<div className="table-wrap alert-table"><table><thead><tr><th>Scope</th><th>Issue</th><th>Latest / threshold</th><th>Worst value</th><th>Opened</th><th>Last evidence</th><th>Investigation</th></tr></thead><tbody>
       {active.map(a=><tr key={a.id}><td>{name(a)}</td><td><span className="tag alert-open">{a.label}</span>{!a.evidence_available&&<small className="subline health-warn">{a.unavailable_reason||"Insufficient evidence"}</small>}</td>
-      <td><strong className="health-poor">{value(a.last_value,a.metric)}</strong> {a.metric==="battery_pct"?" / limit ≤ ":" / "} {value(a.threshold,a.metric)}{!a.evidence_available&&<small className="subline">Last known value</small>}<small className="subline">{evidence(a)}</small></td>
+      <td><strong className="health-poor">{value(a.last_value,a.metric)}</strong> {(a.metric==="battery_pct"||a.metric==="battery_critical_pct")?" / limit ≤ ":" / "} {value(a.threshold,a.metric)}{!a.evidence_available&&<small className="subline">Last known value</small>}<small className="subline">{evidence(a)}</small></td>
       <td>{value(a.peak_value,a.metric)}</td><td>{stamp(a.opened_at)}<small className="subline">First breach {stamp(a.first_breach_window_end)}</small></td><td>{stamp(a.last_observed_at)}</td>
       <td>{a.scope==="device"?<button className="graph-button" onClick={()=>onOpenHistory(a.scope_id,undefined,3600,a.session_id)}>Device history</button>:<a className="alert-link" href={a.scope==="network"?"#network-health":"#health-trends"}>Health trends</a>}</td></tr>)}
     </tbody></table></div>:<div className="empty">{!data?"Loading alerts…":data.active_count?"No alerts match these filters.":m?.status==="monitoring"&&Number(m.usable_rules)>0?"No active threshold incidents.":"No active incidents · monitoring evidence is not yet available."}</div>}

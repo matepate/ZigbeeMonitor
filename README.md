@@ -1,5 +1,9 @@
 # Zigbee Monitor — Live traffic and device message analysis
 
+## Next release candidate: adaptive battery monitoring
+
+This candidate adds stable IEEE-based battery history, interval learning, a pluggable decoder registry, configurable thresholds and battery detail panels while preserving the previous deployment and interfaces. **Read [the next-release upgrade and configuration guide](docs/NEXT_RELEASE.md)** before deploying. It supersedes earlier statements below about per-session-only telemetry for devices with a verified metadata sidecar. The LUMI `lumi.sen_ill.mgl01` proprietary voltage decoder is enabled following verification against actual packet payloads; other vendor candidates remain disabled pending verification.
+
 ## Storage overview, battery monitoring and device inactivity
 
 This release adds two live, read-only dashboard panels: **Storage &

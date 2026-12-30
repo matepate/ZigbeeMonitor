@@ -24,7 +24,7 @@ else:
 LOG = logging.getLogger("uvicorn.error")
 DEFAULT_CONFIG = {
     "enabled": True, "window_seconds": 60, "settle_seconds": 5,
-    "raise_after": 2, "clear_after": 2, "recovery_ratio": .8,
+    "raise_after": 2, "clear_after": 2, "recovery_ratio": .8, "cooldown_seconds": 0,
     "min_retry_frames": 20, "min_route_comparisons": 5, "min_airtime_frames": 20,
     "device_monitoring": DEFAULT_DEVICE_RULES,
     "thresholds": {"channel_airtime_pct": 10, "network_retry_pct": 10,
@@ -33,7 +33,10 @@ DEFAULT_CONFIG = {
 }
 METRIC_NAMES = {"retry_pct":"Suspected MAC repeat rate","hop_changes":"Observed hop changes",
                 "advertised_changes":"Advertised path changes","airtime_pct":"Captured channel airtime",
-                "battery_pct":"Low battery","inactivity_seconds":"No observed device transmissions"}
+                "battery_pct":"Low battery","inactivity_seconds":"No observed device transmissions",
+                "battery_critical_pct":"Critical battery","ias_battery_low":"Battery low flag (IAS or configured)",
+                "battery_missing_seconds":"Missing battery reports","battery_very_missing_seconds":"Very outdated battery report",
+                "extended_inactivity_seconds":"Extended device inactivity","rapid_discharge":"Rapid battery discharge","battery_replacement":"Possible battery replacement"}
 
 
 def validate_config(raw):
@@ -50,7 +53,7 @@ def validate_config(raw):
         raise ValueError("enabled must be true or false")
     for key,lo,hi in (
         ("window_seconds",10,3600),("settle_seconds",0,120),("raise_after",1,100),
-        ("clear_after",1,100),("min_retry_frames",1,1000000),
+        ("clear_after",1,100),("cooldown_seconds",0,604800),("min_retry_frames",1,1000000),
         ("min_route_comparisons",1,1000000),("min_airtime_frames",1,1000000)):
         v=cfg[key]
         if type(v) is not int or not lo<=v<=hi:
@@ -171,13 +174,43 @@ def activity_measurements(snapshot,cfg):
                 "value":value if not reason else None,"count":int(not reason),"denominator":1,
                 "unavailable_reason":reason,"session_id":session["id"],"channel":session["channel"],
                 "window_start":start,"window_end":end,"observed_at":observed_at,
-                "evaluated_at":activity.get("as_of")}
+                "evaluated_at":activity.get("as_of"),"stable_key":device.get("stable_key"),
+                "percentage_source":device.get("percentage_source"),"decoder":device.get("percentage_decoder"),
+                "experimental":bool(device.get("percentage_experimental"))}
         limit=device["battery_threshold_pct"]
         if device["battery_powered"] and limit is not None:
             reason=("Capture not live" if activity.get("status")!="monitoring" else
                     "No current valid battery percentage" if not device["battery_fresh"] else None)
             add_device("battery_pct",device["battery_pct"],limit,
                 min(100,limit+cfg["device_monitoring"]["battery_recovery_margin_pct"]),reason,"low",device["battery_pct_at"])
+        if device.get("battery_low_at") is not None:
+            reason=None if activity.get("status")=="monitoring" and device.get("battery_low_fresh") else "No current valid IAS battery flag"
+            add_device("ias_battery_low",device.get("battery_low"),1,0,reason,observed_at=device.get("battery_low_at"))
+        if device.get("stable_key") and device["battery_powered"]:
+            critical=device.get("battery_critical_threshold_pct")
+            if critical is not None:
+                reason=None if activity.get("status")=="monitoring" and device["battery_fresh"] else "No current valid battery percentage"
+                add_device("battery_critical_pct",device["battery_pct"],critical,
+                           min(100,critical+cfg["device_monitoring"]["battery_recovery_margin_pct"]),reason,"low",device["battery_pct_at"])
+            for metric,threshold in (("battery_missing_seconds",device.get("battery_missing_threshold_seconds")),
+                    ("battery_very_missing_seconds",device.get("battery_very_missing_threshold_seconds"))):
+                if threshold is not None:
+                    threshold=max(threshold,device.get("battery_missing_threshold_seconds") or threshold)
+                    reason=None if device.get("battery_missing_ready") and device["coverage_seconds"]>=threshold else "Battery report cadence or continuous coverage unavailable"
+                    add_device(metric,device.get("battery_missing_seconds"),threshold,threshold*cfg["recovery_ratio"],reason,
+                               observed_at=device.get("last_battery_report"))
+        if device.get("stable_key") and device["battery_powered"]:
+            analytics=device.get("analytics",{})
+            rapid=device.get("rapid_discharge_threshold")
+            if rapid is not None:
+                rate=analytics.get("rapid_discharge_pct_per_day")
+                reason=None if rate is not None and activity.get("status")=="monitoring" else "Insufficient comparable battery history"
+                add_device("rapid_discharge",rate,rapid,rapid*cfg["recovery_ratio"],reason,observed_at=device.get("last_battery_report"))
+            replacement=analytics.get("replacement_at")
+            if replacement is not None:
+                age=activity["as_of"]-replacement
+                add_device("battery_replacement",int(0<=age<=86400),1,0,
+                           None if activity.get("status")=="monitoring" else "Capture not live",observed_at=replacement)
         limit=device["inactivity_threshold_seconds"]
         if limit is not None:
             reason=None if device["inactivity_ready"] else {
@@ -185,6 +218,12 @@ def activity_measurements(snapshot,cfg):
                 "warming_up":"Inactivity observation window not yet covered"}.get(device["inactivity_status"],"No activity evidence")
             add_device("inactivity_seconds",device["inactivity_seconds"],limit,limit*cfg["recovery_ratio"],reason,
                        observed_at=device["last_tx"])
+        if device.get("stable_key") and device.get("extended_inactivity_threshold_seconds") is not None:
+            extended=device["extended_inactivity_threshold_seconds"]
+            if limit is not None:
+                extended=max(extended,limit)
+                reason=None if device["inactivity_ready"] and device["coverage_seconds"]>=extended else "Insufficient periodic or continuous observation"
+                add_device("extended_inactivity_seconds",device["inactivity_seconds"],extended,extended*cfg["recovery_ratio"],reason,observed_at=device["last_tx"])
     return out
 
 
@@ -266,7 +305,7 @@ class AlertStore:
                          checked_at=now,config_error=None)
             if snapshot["status"] in ("capture_stale","capture_retention_gap"):
                 for key,rule in state["rules"].items():
-                    if snapshot["status"]=="capture_retention_gap" and snapshot.get("activity",{}).get("status")=="monitoring" and key.rsplit("|",1)[-1] in ("battery_pct","inactivity_seconds"):
+                    if snapshot["status"]=="capture_retention_gap" and snapshot.get("activity",{}).get("status")=="monitoring" and key.rsplit("|",1)[-1] in ("battery_pct","inactivity_seconds","battery_critical_pct","ias_battery_low","battery_missing_seconds","battery_very_missing_seconds","extended_inactivity_seconds","rapid_discharge","battery_replacement"):
                         continue
                     rule.update(high=0,low=0)
                     if rule.get("active_id"):
@@ -287,6 +326,7 @@ class AlertStore:
                     for key in set(old_rules)|set(observed):
                         old=old_rules.get(key,{})
                         active=old.get("active_id")
+                        cooldown_until=old.get("cooldown_until",0)
                         m=observed.get(key)
                         available=m is not None and m["value"] is not None
                         usable+=int(available)
@@ -314,9 +354,10 @@ class AlertStore:
                             if low>=cfg["clear_after"]:
                                 self._close(db,active,now,"threshold_cleared",events)
                                 active=None;low=high=0
+                                cooldown_until=now+cfg["cooldown_seconds"]
                         else:
                             breached=m["value"]<=m["threshold"] if m.get("direction")=="low" else m["value"]>=m["threshold"]
-                            high=high+1 if breached else 0
+                            high=high+1 if breached and now>=cooldown_until else 0
                             if high>=cfg["raise_after"]:
                                 a={**m,"status":"active","opened_at":now,"ended_at":None,"end_reason":None,
                                    "first_breach_window_end":end-(high-1)*cfg["window_seconds"],
@@ -326,8 +367,8 @@ class AlertStore:
                                 active=cur.lastrowid
                                 events.append(("active",active,a))
                                 high=low=0
-                        if active or high:
-                            new_rules[key]={"active_id":active,"high":high,"low":low}
+                        if active or high or now<cooldown_until:
+                            new_rules[key]={"active_id":active,"high":high,"low":low,"cooldown_until":cooldown_until}
                     state.update(rules=new_rules,last_window_end=end,last_window_start=snapshot["window_start"],
                          evaluated_rules=len(observed),usable_rules=usable)
             self._write_state(db,state)
