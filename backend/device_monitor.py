@@ -109,6 +109,10 @@ def initialize_inventory(db,sid,resolver):
         kind="coordinator" if addr==0 else next(iter(kinds)) if len(kinds)==1 else "unknown"
         powers=resolver.power_sources.get(key,set())
         power=next(iter(powers)) if len(powers)==1 else None
+        # The upstream 3RDS17BZ model is battery-powered even when older
+        # coordinator databases declare mains. Do not generalize to others.
+        if resolver.metadata.get(key,{}).get("model_id")=="3RDS17BZ":
+            power="battery"
         db.execute("""INSERT INTO device_activity(session_id,device_key,network_id,name,device_type,power_source)
                       VALUES(?,?,?,?,?,?)""",
                    (sid,f"{epid}:{pan:04x}:{addr:04x}",f"{epid}:{pan:04x}",resolved["name"] or f"0x{addr:04x}",kind,power))
@@ -179,6 +183,8 @@ def activity_view(db,session,rules,now):
         tx_stats=learning.stats(db,stable,"transmission",rules) if stable else {"status":"identity_unavailable","progress":0}
         battery_stats=learning.stats(db,stable,"battery",rules) if stable else {"status":"identity_unavailable","progress":0}
         has_battery_report=r.get("last_battery_report") is not None or r["battery_pct_at"] is not None or r["battery_voltage_at"] is not None
+        if r.get("model_id")=="3RDS17BZ":
+            r["power_source"]="battery"
         battery=over.get("battery_powered",r["power_source"]=="battery" or has_battery_report)
         # Report evidence can be from a battery-backup mains device; don't
         # mislabel explicitly mains-powered devices unless overridden.
@@ -252,7 +258,7 @@ def activity_view(db,session,rules,now):
             battery_status="low"
         r["metadata"]=json.loads(r.pop("metadata_json",None) or "{}")
         r.update(network_name=names.get(net,net),battery_powered=battery,
-                 battery_evidence="configured" if "battery_powered" in over else "exporter" if r["power_source"] else "observed" if has_battery_report else "unknown",
+                 battery_evidence="configured" if "battery_powered" in over else "upstream model" if r.get("model_id")=="3RDS17BZ" else "exporter" if r["power_source"] else "observed" if has_battery_report else "unknown",
                  battery_status=battery_status,battery_age_seconds=report_age,battery_fresh=fresh,
                  battery_threshold_pct=battery_limit,inactivity_threshold_seconds=idle_limit,
                  last_tx_age_seconds=tx_age,inactivity_seconds=idle_age,inactivity_status=idle_status,

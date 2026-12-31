@@ -219,7 +219,7 @@ def get_device_name(device, ieee_raw, ieee_normalized, assigned_name=None, inclu
 
 
 def device_metadata(device, epid, pan, nwk, ieee, instance, assigned, display_name):
-    """Export only explicit inventory facts. Never infer chemistry or firmware."""
+    """Export inventory facts and the documented 3RDS17BZ power-source correction; never infer chemistry or firmware."""
     def value(*keys):
         for key in keys:
             v = device.get(key)
@@ -234,7 +234,7 @@ def device_metadata(device, epid, pan, nwk, ieee, instance, assigned, display_na
         "commercial_model": value("commercialModel", "commercialModelName"),
         "firmware": value("firmwareVersion", "firmware"),
         "software_build_id": value("softwareBuildID", "softwareBuildId"),
-        "power_source": value("powerSource"),
+        "power_source": "Battery" if value("modelId", "modelID")=="3RDS17BZ" else value("powerSource"),
         "battery_type": value("batteryType", "batteryChemistry"),
     }
 
@@ -331,7 +331,9 @@ def main():
                         entries.append(display_name)
                     if role in ("coordinator", "router", "enddevice"):
                         device_types[(epid, pan_id, nwk)].add("end_device" if role == "enddevice" else role)
-                    power = str(device.get("powerSource","")).strip().casefold()
+                    # Upstream model definition explicitly corrects the
+                    # 3RDS17BZ's misreported mains power source.
+                    power = "battery" if (device.get("modelId") or device.get("modelID"))=="3RDS17BZ" else str(device.get("powerSource","")).strip().casefold()
                     if power == "battery":
                         power_sources[(epid,pan_id,nwk)].add("battery")
                     elif power.startswith("mains") or power in ("dc source","dc"):

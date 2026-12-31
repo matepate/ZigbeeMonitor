@@ -297,9 +297,12 @@ def prune_database(db, policy: dict, *, now=None, batches=12, batch_size=1000):
                 AND ended_at IS NOT NULL AND (retained_from IS NOT NULL OR (? IS NOT NULL AND ended_at<?))
                 AND NOT EXISTS (SELECT 1 FROM packets WHERE session_id=capture_sessions.id)
                 LIMIT ?""",(cutoff,cutoff,batch_size)).fetchall()
+            has_identity_inventory=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity_identity_inventory'").fetchone()
             for (sid,) in stale:
                 db.execute("DELETE FROM topology_device_names WHERE session_id=?",(sid,))
                 db.execute("DELETE FROM topology_device_types WHERE session_id=?",(sid,))
+                if has_identity_inventory:
+                    db.execute("DELETE FROM activity_identity_inventory WHERE session_id=?",(sid,))
                 db.execute("DELETE FROM capture_sessions WHERE id=?",(sid,))
             sessions = len(stale)
     # Smaller incremental vacuum transactions; WAL truncation is attempted

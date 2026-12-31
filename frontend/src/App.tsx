@@ -1,6 +1,9 @@
 import SortableTable from "./SortableTable";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TrafficHistory from "./TrafficHistory";
+import ActivityHistory from "./ActivityHistory";
+import TrafficPatterns from "./TrafficPatterns";
+import AlertHistory from "./AlertHistory";
 import DeviceMessages from "./DeviceMessages";
 import CommunicationGraph from "./CommunicationGraph";
 import RoutingTopology from "./RoutingTopology";
@@ -113,7 +116,10 @@ export default function App() {
       <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
     </section>
     <TrafficHistory api={API}/>
+    <ActivityHistory api={API}/>
+    <TrafficPatterns api={API}/>
     <NetworkAlerts api={API} onOpenHistory={openHistory}/>
+    <AlertHistory api={API} onOpenHistory={openHistory}/>
     <StoragePanel api={API}/>
     <DeviceMonitor api={API} onOpenHistory={openHistory}/>
     <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>

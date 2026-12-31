@@ -54,6 +54,37 @@ def utc(ts):
         return None
 
 
+def battery_measurement_counts(events, counts):
+    """Count decoded frame events, not distinct reports or battery changes."""
+    for e in events:
+        if "battery_pct" in e:
+            if e["battery_pct"] is None:
+                counts["percentage_unknown"] += 1
+            elif e.get("percentage_source") == "estimated":
+                counts["percentage_estimated"] += 1
+            else:
+                counts["percentage_reported"] += 1
+        if "battery_voltage_mv" in e:
+            counts["voltage_unknown" if e["battery_voltage_mv"] is None else "voltage"] += 1
+        if e.get("battery_low") is True:
+            counts["low_alarm_asserted"] += 1
+        elif e.get("battery_low") is False:
+            counts["low_alarm_clear"] += 1
+        if e.get("battery_state") is not None:
+            counts["battery_state"] += 1
+
+
+def fingerprint_diagnostics(meta, rules, selected):
+    keys = ("manufacturer", "model_id", "firmware", "software_build_id")
+    lines = ["Inventory fingerprint: " + json.dumps({k: meta.get(k) for k in keys}, ensure_ascii=False)]
+    if not selected:
+        related = [{k: r[k] for k in ("name", *keys, "software_build_id_min", "software_build_id_before", "enabled") if k in r}
+                   for r in rules if r.get("model_id") == meta.get("model_id")]
+        lines.append("Same-model definitions: " + json.dumps(related, ensure_ascii=False))
+        lines.append("No custom match: check the definitions file, exact manufacturer/model spelling, firmware/build and enabled status. Standard ZCL and IAS remain available.")
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pcap", type=Path, help="Local PCAP/PCAPNG; required unless listing devices")
@@ -109,7 +140,10 @@ def main():
     else:
         print("No keys loaded from the JSON file; TShark may use its normal profile. Check security summary.", file=sys.stderr)
     print(f"Testing {device_key}, PAN 0x{pan:04x}, NWK 0x{nwk:04x}", file=sys.stderr)
+    print("Definitions: " + redact(str(args.definitions.resolve())), file=sys.stderr)
     print("Matching custom definitions: " + (", ".join(r["name"] for r in selected) or "(none)"), file=sys.stderr)
+    for line in fingerprint_diagnostics(meta, rules, selected):
+        print(redact(line), file=sys.stderr)
     filters = f"zbee_nwk.src == 0x{nwk:04x} && (wpan.src_pan == 0x{pan:04x} || wpan.dst_pan == 0x{pan:04x})"
     cmd = [tshark, "-n", "-r", str(args.pcap.resolve()), "-Y", filters, "-T", "ek"]
     if registry.requires_raw_ek or args.show_payloads:
@@ -117,6 +151,8 @@ def main():
     counts = Counter()
     seen_clusters = Counter()
     decoded = Counter()
+    measurements = Counter({k: 0 for k in ("percentage_reported", "percentage_estimated", "percentage_unknown",
+                                         "voltage", "voltage_unknown", "low_alarm_asserted", "low_alarm_clear", "battery_state")})
     proc = None
     try:
         with tempfile.TemporaryFile(mode="w+b") as stderr:
@@ -162,6 +198,7 @@ def main():
                 events = packet["battery_events"]
                 for e in events:
                     decoded[e["decoder"]] += 1
+                battery_measurement_counts(events, measurements)
                 # Baseline is the same registry with no optional definitions.
                 baseline = standard.decode(layers)
                 found = {}
@@ -197,11 +234,14 @@ def main():
         if temp_config:
             temp_config.cleanup()
     print(json.dumps({"summary":dict(counts), "clusters":dict(seen_clusters),
-                      "decoded_events_by_decoder":dict(decoded)}, indent=2), file=sys.stderr)
+                      "decoded_events_by_decoder":dict(decoded),
+                      "battery_measurements":dict(measurements)}, indent=2), file=sys.stderr)
     if not counts["candidate_frames"]:
         print("No valid candidate cluster frames. Confirm PCAP duration, source address, PAN and decryption.", file=sys.stderr)
     elif not decoded:
         print("Candidate frames found but no readings. Inspect fields locally; the payload may not be exposed or match the configured format.", file=sys.stderr)
+    elif not (measurements["percentage_reported"] or measurements["percentage_estimated"] or measurements["voltage"]):
+        print("No valid numerical battery readings decoded. Alarm clear/asserted and battery state are not numerical readings; missing or undecoded frames cannot rule out other reports.", file=sys.stderr)
     return 0
 
 

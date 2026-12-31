@@ -233,6 +233,16 @@ def main():
                 page.locator(".monitor-detail .monitor-battery-chart").wait_for(timeout=10000)
                 shot(page.locator(".monitor-detail"),"19-adaptive-battery-detail")
                 page.locator(".monitor-detail").get_by_role("button",name="Close").click()
+                # Capture historical patterns with the actual retained-fixture data.
+                patterns=page.locator("#historical-traffic-patterns")
+                patterns.locator(".pattern-matrix .pattern-cell").first.wait_for(timeout=30000)
+                with page.expect_response(lambda r: "/api/traffic-patterns?" in r.url and "window_seconds=604800" in r.url and r.ok):
+                    page.locator('select[aria-label="Traffic patterns time range"]').select_option("604800")
+                patterns.locator(".pattern-matrix .pattern-cell").first.wait_for(timeout=30000)
+                assert patterns.locator(".pattern-matrix .pattern-cell").count()==168
+                assert patterns.locator(".pattern-hours .pattern-cell").count()==24
+                assert patterns.locator(".pattern-days .pattern-cell").count()==7
+                shot(patterns,"20-historical-traffic-patterns")
                 if args.new_panels_only:
                     print("Browser page errors:",errors,flush=True)
                     browser.close()

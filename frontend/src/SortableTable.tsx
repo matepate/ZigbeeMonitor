@@ -1,9 +1,11 @@
-import {Children,cloneElement,isValidElement,useState,type ReactElement,type ReactNode,type TableHTMLAttributes} from "react";
+import {Children,cloneElement,isValidElement,useState,Fragment,type ReactElement,type ReactNode,type TableHTMLAttributes} from "react";
 import {sortedRows,type SortDirection,type SortValue} from "./tableSort";
 
 type CellProps={children?:ReactNode;colSpan?:number;"data-sort-value"?:SortValue;"data-sort-secondary"?:SortValue;[k:string]:any};
 type Element=ReactElement<CellProps>;
-const elements=(node:ReactNode):Element[]=>Children.toArray(node).filter(isValidElement) as Element[];
+const elements=(node:ReactNode):Element[]=>Children.toArray(node).filter(isValidElement).flatMap(n=>{
+  const e=n as Element;return e.type===Fragment?elements(e.props.children):[e];
+});
 const cells=(row:Element)=>elements(row.props.children).filter(e=>e.type==="td"||e.type==="th");
 const plain=(node:ReactNode):string=>Children.toArray(node).map(n=>typeof n==="string"||typeof n==="number"?String(n):isValidElement(n)?plain((n.props as CellProps).children):"").join(" ");
 type Props=TableHTMLAttributes<HTMLTableElement>&{pageSize?:number;resetKey?:string};
@@ -31,11 +33,11 @@ export default function SortableTable({children,pageSize,resetKey="",...props}:P
     setSort({column,direction:active?.column===column&&active.direction==="asc"?"desc":"asc",key:resetKey});
     setPage({index:0,key:resetKey});
   };
-  const decorated=head&&cloneElement(head,{},headings.map((tr,ri)=>cloneElement(tr,{key:tr.key||ri},
+  const decorated=head&&cloneElement(head,{},headings.map((tr,ri)=>cloneElement(tr,{key:ri},
     cells(tr).map((th,i)=>{
       const selected=active?.column===i,dir=selected?active.direction:undefined;
       const label=plain(th.props.children).trim();
-      return cloneElement(th,{key:th.key||i,scope:"col","aria-sort":dir==="asc"?"ascending":dir==="desc"?"descending":"none"},
+      return cloneElement(th,{key:i,scope:"col","aria-sort":dir==="asc"?"ascending":dir==="desc"?"descending":"none"},
         <button type="button" className="table-sort-button" onClick={()=>toggle(i)} title={`Sort by ${label}`} aria-label={`Sort by ${label} ${dir==="asc"?"descending":"ascending"}`}>
           <span>{th.props.children}</span><span className={`table-sort-indicator${selected?" selected":""}`} aria-hidden="true">{dir==="asc"?"▲":dir==="desc"?"▼":"↕"}</span>
         </button>);

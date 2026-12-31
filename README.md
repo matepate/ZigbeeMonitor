@@ -598,6 +598,16 @@ estimated airtime and diagnostic counters share the selected window.
 Intervals with no recorded capture coverage are gaps, not zero activity.
 See [Historical dashboard](docs/HISTORICAL_DASHBOARD.md) for range
 controls, retention behavior, sorting, and API details.
+The same guide covers coordinator/device comparisons and the date-filtered
+alert and recovery timeline.
+
+The **Historical top talkers & activity patterns** panel ranks traffic
+by recorded frames, bytes or estimated airtime. Switch between logical
+NWK origin and physical MAC transmitter; filter by channel, coordinator
+and retained time range. Coverage-aware heatmaps show the local hour of
+day, weekday, or combined weekday/hour; compare recorded counts, rates
+per observed hour and recorded session coverage. See the same guide for
+identity, timezone and missing-data semantics.
 
 ### 8. Error and diagnostic counters
 
@@ -3126,3 +3136,8 @@ amqtt package, then run `python -m unittest tests.test_mqtt_broker -v`.
 The actual protocol test checks QoS 1 delivery, event order, retained current
 state, no retained lifecycle events and graceful offline status. No
 external broker or ioBroker installation is necessary for these tests.
+
+### Third Reality 3RDS17BZ
+
+See [Third Reality 3RDS17BZ battery support](docs/THIRD_REALITY_3RDS17BZ.md)
+for upstream-verified mapping, IAS evidence, and passive verification.

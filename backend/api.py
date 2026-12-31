@@ -32,6 +32,9 @@ if __package__:
     from .network_health import network_health
     from .airtime_history import frame_airtime_ms
     from .traffic_history import traffic_history, MAX_WINDOW_SECONDS
+    from .activity_history import activity_history
+    from .traffic_patterns import traffic_patterns
+    from .incident_history import incident_history, MAX_INCIDENT_WINDOW
     from .alerts import AlertStore, AlertMonitor, read_config
     from .device_monitor import read_activity, KEY
     from .battery_history import history as battery_history
@@ -47,6 +50,9 @@ else:
     from network_health import network_health
     from airtime_history import frame_airtime_ms
     from traffic_history import traffic_history, MAX_WINDOW_SECONDS
+    from activity_history import activity_history
+    from traffic_patterns import traffic_patterns
+    from incident_history import incident_history, MAX_INCIDENT_WINDOW
     from alerts import AlertStore, AlertMonitor, read_config
     from device_monitor import read_activity, KEY
     from battery_history import history as battery_history
@@ -577,6 +583,50 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
             raise HTTPException(422, "Invalid device_types: use coordinator, router, end_device, unknown")
         return repo.topology(window_seconds,network_id,focus,evidence,max_links,
                              types,device_match,quality_mode,quality_band,per_network)
+
+    @app.get("/api/activity-history")
+    def activity_history_endpoint(window_seconds: int = Query(3600,ge=60,le=MAX_WINDOW_SECONDS),
+                                 channel: int | None = Query(None,ge=11,le=26),
+                                 scope: str = Query("coordinator",pattern="^(coordinator|device)$"),
+                                 network_id: str | None = Query(None,pattern="^[0-9a-f]{16}$"),
+                                 keys: str = Query("",max_length=512),
+                                 search: str = Query("",max_length=128),
+                                 limit: int = Query(200,ge=1,le=1000),
+                                 offset: int = Query(0,ge=0,le=1000000)):
+        try:
+            with closing(open_db(repo.db_path)) as db:
+                db.execute("BEGIN")
+                return activity_history(db,window_seconds,channel,scope,network_id,
+                                        tuple(k for k in keys.split(",") if k),search,limit,offset,time.time())
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
+
+    @app.get("/api/traffic-patterns")
+    def traffic_patterns_endpoint(window_seconds: int = Query(3600,ge=60,le=MAX_WINDOW_SECONDS),
+                                 channel: int | None = Query(None,ge=11,le=26),
+                                 network_id: str | None = Query(None,pattern="^[0-9a-f]{16}$"),
+                                 attribution: str = Query("source",pattern="^(source|mac)$"),
+                                 rank_by: str = Query("packets",pattern="^(packets|bytes|airtime)$"),
+                                 limit: int = Query(25,ge=1,le=100),
+                                 timezone: str = Query("UTC",min_length=1,max_length=96)):
+        try:
+            with closing(open_db(repo.db_path)) as db:
+                db.execute("BEGIN")
+                return traffic_patterns(db,window_seconds,channel,network_id,attribution,rank_by,limit,timezone,time.time())
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
+
+    @app.get("/api/alert-history")
+    def alert_history_endpoint(window_seconds: int = Query(86400,ge=60,le=MAX_INCIDENT_WINDOW),
+                               scope: str = Query("all",pattern="^(all|channel|network|device)$"),
+                               metric: str | None = Query(None,max_length=64),
+                               outcome: str = Query("all",pattern="^(all|active|recovered|closed)$"),
+                               network_id: str | None = Query(None,pattern="^[0-9a-f]{16}$"),
+                               search: str = Query("",max_length=128),
+                               limit: int = Query(200,ge=1,le=1000),
+                               offset: int = Query(0,ge=0,le=1000000)):
+        return incident_history(alert_path,window_seconds,scope,metric,outcome,network_id,
+                                search,limit,offset,time.time())
 
     @app.get("/api/traffic-history")
     def traffic_history_endpoint(window_seconds: int = Query(3600,ge=60,le=MAX_WINDOW_SECONDS),

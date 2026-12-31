@@ -2605,6 +2605,38 @@
       "output": "battery_pct",
       "raw_min": 0,
       "raw_max": 100
+    },
+    {
+      "name": "third-reality-3rds17bz-standard-battery",
+      "kind": "standard_scale",
+      "manufacturer": "ThridReality Inc.",
+      "model_id": "3RDS17BZ",
+      "firmware_independent": true,
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified"
+    },
+    {
+      "name": "third-reality-3rds17bz-standard-battery-third-reality-inc",
+      "kind": "standard_scale",
+      "manufacturer": "Third Reality, Inc",
+      "model_id": "3RDS17BZ",
+      "firmware_independent": true,
+      "cluster": 1,
+      "attribute": 33,
+      "output": "battery_pct",
+      "scale": 0.5,
+      "raw_min": 0,
+      "raw_max": 200,
+      "enabled": true,
+      "experimental": false,
+      "verification_level": "upstream_verified"
     }
   ]
 }

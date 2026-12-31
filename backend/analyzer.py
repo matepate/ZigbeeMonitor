@@ -14,6 +14,7 @@ from typing import Any
 
 if __package__:
     from .inventory import load_metadata, normalize_ieee
+    from .activity_history import endpoint_history_key
     from .battery_decoders import DecoderRegistry, legacy_battery
     from .retention import ensure_schema
     from .device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
@@ -22,6 +23,7 @@ if __package__:
     from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
     from inventory import load_metadata, normalize_ieee
+    from activity_history import endpoint_history_key
     from battery_decoders import DecoderRegistry, legacy_battery
     from retention import ensure_schema
     from device_monitor import extract_battery, ensure_activity_schema, initialize_inventory, update_activity
@@ -172,6 +174,8 @@ def normalize_packet(packet: dict, channel: int, resolver=None, decoder_registry
         "src_nwk_ieee": normalize_ieee(get_field(layers, "zbee_nwk_zbee_nwk_src64", "zbee_nwk.src64")),
         "src_mac_ieee": normalize_ieee(get_field(layers, "wpan_wpan_src64", "wpan.src64")),
         "dst_mac16": dst_mac16,
+        "dst_nwk_ieee": normalize_ieee(get_field(layers, "zbee_nwk_zbee_nwk_dst64", "zbee_nwk.dst64")),
+        "dst_mac_ieee": normalize_ieee(get_field(layers, "wpan_wpan_dst64", "wpan.dst64")),
         "nwk_frame_type": optional_text(get_field(
             layers, "zbee_nwk_zbee_nwk_fc_type", "zbee_nwk.fc.type",
             "zbee_nwk_zbee_nwk_frame_type", "zbee_nwk.frame_type"
@@ -372,6 +376,10 @@ CREATE TABLE IF NOT EXISTS topology_device_types (
   epid TEXT NOT NULL, pan_id INTEGER NOT NULL, address INTEGER NOT NULL, device_type TEXT NOT NULL,
   PRIMARY KEY(session_id,epid,pan_id,address,device_type)
 );
+CREATE TABLE IF NOT EXISTS activity_identity_inventory (
+  session_id INTEGER NOT NULL REFERENCES capture_sessions(id), stable_key TEXT NOT NULL,
+  name TEXT NOT NULL, PRIMARY KEY(session_id,stable_key)
+);
 CREATE TABLE IF NOT EXISTS packets (
   id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES capture_sessions(id),
   timestamp REAL NOT NULL, frame_number INTEGER, channel INTEGER NOT NULL,
@@ -415,6 +423,9 @@ class StatsStore:
         self._ensure_column("src_pan_id", "INTEGER")
         self._ensure_column("dst_pan_id", "INTEGER")
         self._ensure_column("topology_metadata", "TEXT")
+        # NULL identifies legacy packets; new excluded endpoints use empty strings.
+        self._ensure_column("src_activity_key", "TEXT")
+        self._ensure_column("dst_activity_key", "TEXT")
         for column, sql_type in {**MESSAGE_COLUMNS,**RETRY_COLUMNS}.items():
             self._ensure_column(column, sql_type)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_src_key ON packets(session_id,src_device_key,timestamp)")
@@ -444,6 +455,10 @@ class StatsStore:
              for (epid, pan, address), kinds in resolver.device_types.items()
              if resolver.networks_by_pan[pan] == {epid}
              for kind in sorted(kinds)))
+        self.db.executemany("INSERT INTO activity_identity_inventory VALUES (?,?,?)",
+            ((self.session_id,meta["stable_key"],meta.get("name") or meta["stable_key"])
+             for (epid,pan,address),meta in resolver.metadata.items()
+             if resolver.resolve(pan,address)["status"]=="known" and resolver.networks_by_pan[pan]=={epid}))
         initialize_inventory(self.db,self.session_id,resolver)
         self.db.commit()
         self.counters = Counter()
@@ -466,10 +481,10 @@ class StatsStore:
               nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
               src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
               lqi,rssi,fcs_status,coordinator_name,has_expert_info,is_truncated,is_malformed,
-              src_pan_id,dst_pan_id,topology_metadata,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)}
+              src_pan_id,dst_pan_id,topology_metadata,src_activity_key,dst_activity_key,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)}
             ) VALUES (MAX(COALESCE((SELECT MAX(id) FROM packets),0),
                   COALESCE((SELECT value FROM capture_retention_meta WHERE key='packet_highwater'),0))+1,
-                  {",".join("?" for _ in range(33 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
+                  {",".join("?" for _ in range(35 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],
@@ -481,6 +496,8 @@ class StatsStore:
                 int(packet["is_truncated"]), int(packet["is_malformed"]),
                 packet.get("src_pan_id"), packet.get("dst_pan_id"),
                 json.dumps(packet.get("topology_metadata") or {},separators=(",",":")),
+                endpoint_history_key(packet,src,"src",self.session_id),
+                endpoint_history_key(packet,dst,"dst",self.session_id),
                 *(packet.get(column) for column in MESSAGE_COLUMNS),
                 *(packet.get(column) for column in RETRY_COLUMNS),
             ),

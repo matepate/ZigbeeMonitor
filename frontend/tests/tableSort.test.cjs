@@ -38,5 +38,22 @@ test("all dashboard tables use shared sorting and annotate data cells",()=>{
     }
     walk(ast);
   }
-  assert.equal(count,21);
+  assert.equal(count,24);
+});
+test("fragment columns render every sortable header and matching cells",()=>{
+  const React=require("react");
+  const {renderToStaticMarkup}=require("react-dom/server");
+  const tableMod={exports:{}};
+  const sourceCode=ts.transpileModule(fs.readFileSync(path.join(source,"SortableTable.tsx"),"utf8"),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}
+  }).outputText;
+  new Function("module","exports","require",sourceCode)(tableMod,tableMod.exports,n=>n==="./tableSort"?mod.exports:require(n));
+  const h=React.createElement,Table=tableMod.exports.default;
+  const html=renderToStaticMarkup(h(Table,null,
+    h("thead",null,h("tr",null,h("th",null,"Device"),h(React.Fragment,null,h("th",null,"Source"),h("th",null,"Destination")),h("th",null,"Last seen"))),
+    h("tbody",null,h("tr",null,h("td",{"data-sort-value":"A"},"A"),h(React.Fragment,null,h("td",{"data-sort-value":10},"10"),h("td",{"data-sort-value":2},"2")),h("td",{"data-sort-value":100},"00:01")))));
+  assert.equal((html.match(/<th /g)||[]).length,4);
+  assert.equal((html.match(/class="table-sort-button"/g)||[]).length,4);
+  assert.equal((html.match(/<td /g)||[]).length,4);
+  for(const name of ["Device","Source","Destination","Last seen"])assert.ok(html.includes('aria-label="Sort by '+name+' ascending"'));
 });

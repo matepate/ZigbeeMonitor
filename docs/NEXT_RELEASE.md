@@ -216,3 +216,27 @@ See [Historical dashboard](HISTORICAL_DASHBOARD.md) for cross-session packet,
 airtime and diagnostic history, time selectors for the device/network
 views and battery charts, and the dashboard-wide sortable tables. This
 extension is read-only and requires no new database migration.
+
+### Coordinator/device history, incident lifecycles and Third Reality
+
+[Historical dashboard](HISTORICAL_DASHBOARD.md) now covers per-coordinator
+and per-device activity, IEEE identity snapshots, and incident lifecycle
+charts. Additive capture-writer migration preserves legacy history.
+[3RDS17BZ battery support](THIRD_REALITY_3RDS17BZ.md) documents the
+upstream-verified standard percentage/voltage mapping and captured IAS flag;
+numerical PCAP validation remains pending.
+
+### Historical top talkers and calendar activity
+
+New read-only [historical traffic patterns](HISTORICAL_DASHBOARD.md#historical-top-talkers-and-activity-heatmaps)
+provide top-N rankings by frames, bytes or estimated airtime (logical
+source or physical MAC transmitter) and coverage-aware hour/day calendar
+heatmaps. No new migration is needed. All dashboard tables use the same
+sortable component. The battery verifier now distinguishes numeric and IAS
+flag events and explains unmatched model-specific definitions; the second
+3RDS17BZ capture remains IAS-clear-only evidence.
+
+The actual exported 3RDS17BZ manufacturer fingerprint `Third Reality, Inc`
+is now matched explicitly, in addition to the legacy `ThridReality Inc.`
+profile. Both use the same upstream-verified mapping; numeric capture
+validation remains pending.
