@@ -10,6 +10,7 @@ const src=fs.readFileSync(path.join(__dirname,"../src/TrafficPatterns.tsx"),"utf
 const out=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}}).outputText;
 new Function("module","exports","require",out)(moduleUnderTest,moduleUnderTest.exports,n=>{
     if(n==="./SortableTable")return ()=>null;
+    if(n==="./DashboardTabs")return {useViewActive:()=>true};
     if(n==="./HistoricalControls")return {fmt:(n)=>n==null?"—":String(n),duration:(n)=>String(n)+" s"};
     return require(n);
 });

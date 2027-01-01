@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {useEffect,useMemo,useState} from "react";
 import ReactECharts from "echarts-for-react";
 
@@ -13,6 +14,7 @@ const date=(t:number)=>new Date(t*1000).toLocaleString();
 const duration=(t:number)=>t>=86400?format(t/86400,1)+" d":t>=3600?format(t/3600,1)+" h":t>=60?format(t/60,1)+" min":format(t,1)+" s";
 
 export default function TrafficHistory({api}:{api:string}){
+  const active=useViewActive();
   const [preset,setPreset]=useState("3600"),[quantity,setQuantity]=useState("12"),[unit,setUnit]=useState("3600");
   const [channel,setChannel]=useState(""),[revision,setRevision]=useState(0);
   const [customSeconds,setCustomSeconds]=useState(43200);
@@ -24,6 +26,7 @@ export default function TrafficHistory({api}:{api:string}){
   // Do not repeatedly scan days of packet data during a long-running capture.
   // Long selections are refreshed explicitly; 1h or less refresh every minute.
   useEffect(()=>{
+    if(!active)return;
     const abort=new AbortController();let alive=true,timer=0;
     async function load(){
       setBusy(true);setError("");
@@ -38,7 +41,7 @@ export default function TrafficHistory({api}:{api:string}){
       finally{if(alive){setBusy(false);if(seconds<=3600)timer=window.setTimeout(load,60000)}}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer)};
-  },[api,key,revision,channel,seconds]);
+  },[active,api,key,revision,channel,seconds]);
   const options=useMemo(()=>{
     if(!data)return null;
     const points=data.buckets;

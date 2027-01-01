@@ -20,3 +20,6 @@ config/mqtt-password*
 backups/
 # Optional local demo screenshot artifacts other than checked-in documentation.
 docs/demo-data/
+
+# Generated offline IEEE prefix lookup (tshark -G manuf).
+config/ieee_manufacturers.txt

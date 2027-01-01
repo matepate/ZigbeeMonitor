@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {SESSION_RANGES,refreshInterval} from "./historyRanges";
 import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -92,6 +93,7 @@ function layout(nodes:Node[],links:Link[],focus:string) {
 }
 
 function RoutingTopology({api,sessionId,onOpenDevice,onOpenHistory}:{api:string;sessionId?:number;onOpenDevice:(key:string)=>void;onOpenHistory:(key:string,peer?:number)=>void}) {
+  const active=useViewActive();
   const [rangeRevision,setRangeRevision]=useState(0);
   const [seconds,setSeconds]=useState(900),[network,setNetwork]=useState(""),[focus,setFocus]=useState("");
   const [evidence,setEvidence]=useState("all"),[limit,setLimit]=useState(100),[labels,setLabels]=useState(true);
@@ -113,6 +115,7 @@ function RoutingTopology({api,sessionId,onOpenDevice,onOpenHistory}:{api:string;
   const data=latest?.key===key?latest.data:null;
   const options=latest?.data;
   useEffect(()=>{
+    if(!active)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();setError("");
     const load=async()=>{try{
       const response=await fetch(`${api}/api/topology?${query}`,{signal:abort.signal});
@@ -121,7 +124,7 @@ function RoutingTopology({api,sessionId,onOpenDevice,onOpenHistory}:{api:string;
     }catch(e){if(alive)setError(e instanceof Error?e.message:"Unable to load topology");}
     finally{const interval=refreshInterval(seconds,10000);if(alive&&interval!==null)timer=window.setTimeout(load,interval);}};
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,key,query,rangeRevision]);
+  }, [active,api,key,query,rangeRevision]);
 
   const nodes=useMemo(()=>new Map((data?.nodes||[]).map(n=>[n.id,n])),[data]);
   const allNodes=useMemo(()=>new Map([...(data?.device_options||[]),...(data?.path_nodes||[])].map(n=>[n.id,n])),[data]);

@@ -472,70 +472,140 @@ capture. New sessions use the new names; existing packets and frozen
 historical session maps are intentionally not rewritten.
 
 
-## Dashboard guide — every panel
+## Dashboard guide — six tabs
 
-These screenshots were captured from the **actual production React
-dashboard and FastAPI backend**, using a disposable synthetic Zigbee
-dataset with two example coordinators. They contain no live household
-packet data, credentials or network keys. Counts, timestamps, thresholds
-and names are illustrative; your own values will differ. The layout may
-adapt to browser width. These screenshots show the previous layout; use the
-screenshot script below to regenerate them for the new historical views
-and sortable headers.
+The dashboard uses a compact Overview and five specialist tabs, each with
+its own related views. All 24 original sortable tables and their columns,
+charts, filters and drill-down controls remain available; the new foreign
+device inventory brings the total to 25 sortable tables. Click a table
+column to toggle ascending/descending order. Each main tab remembers its
+last selected view; filters, time ranges, expanded details and selected
+devices persist while switching tabs in the same browser session.
+Browser Back/Forward, bookmarked hashes and the existing diagnostic links
+open the corresponding view.
 
-### 1. Live summary and connection status
+The screenshots in this guide are generated from the **actual production
+React dashboard and FastAPI backend** using a disposable synthetic Zigbee
+dataset with two sample coordinators, not household captures, network keys
+or MQTT credentials. Counts, timestamps and names are illustrative.
+
+<!-- screenshots-status:start -->
+**Screenshot status:** the existing panel images are from the preceding
+single-page layout. The tab navigation and new historical-panel images
+are pending browser regeneration. The updated screenshot script below
+renders all six tabs and individual panels, including Foreign devices,
+then refreshes this guide automatically after a successful complete run.
+<!-- screenshots-status:end -->
+
+| Main tab | Views |
+| --- | --- |
+| [Overview](#overview) | Live KPI summary, sampled packet activity, active incidents, network and battery summaries |
+| [Traffic](#traffic) | Live traffic · History · Top talkers & heatmaps · Recent packets |
+| [Networks](#networks) | Health · Routing topology · Communication graph |
+| [Devices](#devices) | Battery & activity · Device history · Device messages · Foreign devices |
+| [Alerts](#alerts) | Active alerts · Incident history |
+| [System](#system) | Capture & diagnostics · Storage & retention |
+
+See the [complete panel map and navigation behavior](docs/HISTORICAL_DASHBOARD.md#tabbed-dashboard)
+for details on query refreshes, historical coverage and bookmarked URLs.
+
+### Overview
+
+Opens by default. The four live cards show retained packets, observed
+networks, resolved devices and active incidents. The compact activity
+chart uses the recent bounded live packet cache; the full database
+history is available under Traffic. The coordinator snapshot counts
+active incidents, not overall network health. Battery and alert summary
+cards link to their full panels.
 
 ![Live summary](docs/screenshots/01-live-summary.png)
 
-The header shows whether the WebSocket is connected and the API's
-capture status (running, stale, stopped, not started). A live WebSocket
-does not necessarily mean the radio is capturing. The four cards show
-the number of packets retained in the latest capture session, observed
-PAN/Extended PAN groups, cross-layer device identities and capture
-channel. Last packet time is distinct from the capture heartbeat; a
-quiet channel can have a healthy supervisor. If retention has pruned
-the session, the dashboard announces its earliest retained boundary.
+The header shows WebSocket connectivity, capture status and channel.
+A connected WebSocket does not prove that the radio is capturing; the
+capture heartbeat and last packet time are distinct. A retention notice
+appears when the selected capture history has been pruned.
 
-### 2. Automatic network alerts
+### Traffic
 
-![Automatic network alerts](docs/screenshots/02-automatic-alerts.png)
+<!-- screenshot:23-traffic-tab.png|Traffic tab — live traffic and navigation -->
 
-The API evaluates configured completed windows independently of any
-historical filters in the browser. Cards show active alerts, pending
-threshold breaches, monitor state and the last evaluation. MQTT delivery
-shows broker status, pending events and last publication when enabled.
-Filter incidents by scope, metric or device; inspect latest/threshold
-values, peaks, timestamps and evidence. Use Device history or Health
-trends to investigate. Expand Alert configuration to view active
-rules and Alert history for finished incidents; optional browser
-notifications are separate from MQTT. Edit `config/alerts.json` for
-monitor rules, not the visualization's health filters. Insufficient
-or pruned evidence never proves recovery.
+#### Live traffic — channel airtime
 
-### 2a. Storage and retention
+![Channel airtime](docs/screenshots/09-channel-airtime.png)
 
-![Storage and retention](docs/screenshots/17-storage-retention.png)
+Shows estimated rolling-channel utilization, milliseconds occupied
+and frames with a usable length. The two tables rank estimated usage
+by network (including foreign/unresolved traffic) and by source device.
+Each captured frame is counted once for its transmitter. The estimate
+uses the 250 kbit/s IEEE 802.15.4 physical rate plus six PHY bytes and
+does not measure unseen traffic, access contention or actual radio
+busy time. If retention shortens the requested window, the denominator
+uses the remaining retained time.
 
-Inspect capture files, SQLite's actual file lengths including WAL and
-reusable space, alert database size, free filesystem capacity and
-retention settings. The usage bars compare managed file lengths and
-in-use database pages to policy targets. The configured and applied
-policies are distinct when a restart or CLI override is involved. Storage
-statistics in this example use the disposable demo filesystem.
+#### Live traffic — most active devices
 
-### 2b. Battery and device activity
+![Most active devices](docs/screenshots/11-most-active-devices.png)
 
-![Battery and device activity](docs/screenshots/18-battery-device-activity.png)
+Ranks cross-layer endpoint appearances (NWK where available, WPAN
+short-address fallback) and shows device names, network-scoped
+identities, layer coverage and status. Because both directions are
+counted, the sum is not a unique packet count. Selecting a name
+opens Device message details to examine the traffic.
 
-The summary cards distinguish known devices, battery classification,
-fresh low battery readings and confirmed inactivity coverage. Filter by
-coordinator, battery/inactivity status or search. Each device row
-displays the latest reported or unknown percentage, report time, measured
-voltage, last source transmission, timeout and coverage state. Use
-Device history to investigate radio activity. Actual raised/recovered
-incidents, including battery and inactivity, appear in Automatic alerts.
+#### History — packet activity
 
-### 3. Network health overview
+<!-- screenshot:07-packet-activity.png|Historical packet activity -->
+
+Select the past minutes, hours or days (up to 30 days) across all retained
+capture sessions on the selected channel. Captured packet counts, coverage,
+estimated airtime and diagnostic counters share the selected window.
+Intervals with no recorded capture coverage are gaps, not zero activity.
+
+#### History — coordinator and device activity
+
+<!-- screenshot:21-historical-activity.png|Historical coordinator and device activity -->
+
+Compare historical frame counts and rates for identified coordinators
+or devices over the selected retained interval. Filter the channel and
+coordinator, select devices for comparison and sort the activity table.
+The same ExtPANID/IEEE identity rules and coverage limitations apply.
+
+#### Top talkers & heatmaps
+
+<!-- screenshot:20-historical-traffic-patterns.png|Historical top talkers and activity heatmaps -->
+
+Rank historical traffic by recorded frames, bytes or estimated airtime.
+Switch between logical NWK origin and physical MAC transmitter; filter
+by channel, coordinator and retained time range. Coverage-aware
+heatmaps show the local hour of day, weekday, or combined weekday/hour.
+Compare recorded counts, rates per observed hour and recorded session
+coverage. See [Historical dashboard](docs/HISTORICAL_DASHBOARD.md) for
+identity, timezone and missing-data semantics.
+
+#### Recent packets
+
+![Recent packets](docs/screenshots/16-recent-packets.png)
+
+A newest-first live packet list. Search name, address, PAN/EPID,
+protocol or decoded message/cluster. Rows show timestamp, source and
+destination, message type, protocol, length, and resolution information.
+The buffer is intentionally bounded; use the raw PCAP (if enabled) in
+Wireshark or SQLite/history APIs for deeper analysis.
+
+### Networks
+
+<!-- screenshot:24-networks-tab.png|Networks tab — health and navigation -->
+
+#### Health — known networks
+
+![Networks](docs/screenshots/10-networks.png)
+
+Network groups are scoped by PAN and Extended PAN identities, with the
+exported coordinator label when resolvable. Packet counts and last seen
+refer to the retained data in the current capture. Foreign and
+ambiguous identities are not silently assigned to your own coordinator.
+
+#### Health — network health overview
 
 ![Network health overview](docs/screenshots/03-health-overview.png)
 
@@ -547,7 +617,7 @@ overlap). Threshold controls affect this analysis view only.
 Auto quality prefers reported neighbor LQI or link cost; missing data
 means limited evidence rather than good health.
 
-### 4. Network health over time
+#### Health — network health over time
 
 ![Network health over time](docs/screenshots/04-health-trends.png)
 
@@ -561,7 +631,7 @@ Hollow markers indicate incomplete/low-sample estimates; gaps mean no
 usable evidence. Routing changes count observations, not guaranteed
 route repairs.
 
-### 5. Airtime and health correlation
+#### Health — airtime and health correlation
 
 ![Airtime and health correlation](docs/screenshots/05-airtime-correlation.png)
 
@@ -575,7 +645,7 @@ constant evidence. High correlation does not establish causality:
 repeated transmissions themselves contribute airtime, and traffic
 missed by the sniffer is not represented.
 
-### 6. Device diagnostics
+#### Health — device diagnostics
 
 ![Device diagnostics](docs/screenshots/06-device-diagnostics.png)
 
@@ -587,74 +657,7 @@ address or coordinator; sort by the metric to investigate. Click
 History for the corresponding device and window. Reported neighbor
 LQI and sniffer LQI measure different things and must not be conflated.
 
-### 7. Packet activity
-
-The original packet-activity screenshot shows the previous live histogram;
-regenerate it with the screenshot script to capture the new history panel.
-
-Select the past minutes, hours or days (up to 30 days) across all retained
-capture sessions on the selected channel. Captured packet counts, coverage,
-estimated airtime and diagnostic counters share the selected window.
-Intervals with no recorded capture coverage are gaps, not zero activity.
-See [Historical dashboard](docs/HISTORICAL_DASHBOARD.md) for range
-controls, retention behavior, sorting, and API details.
-The same guide covers coordinator/device comparisons and the date-filtered
-alert and recovery timeline.
-
-The **Historical top talkers & activity patterns** panel ranks traffic
-by recorded frames, bytes or estimated airtime. Switch between logical
-NWK origin and physical MAC transmitter; filter by channel, coordinator
-and retained time range. Coverage-aware heatmaps show the local hour of
-day, weekday, or combined weekday/hour; compare recorded counts, rates
-per observed hour and recorded session coverage. See the same guide for
-identity, timezone and missing-data semantics.
-
-### 8. Error and diagnostic counters
-
-![Error counters](docs/screenshots/08-error-counters.png)
-
-Malformed indicates dissector-flagged protocol errors; truncated means
-the captured bytes are shorter than the expected frame; expert info
-covers Wireshark notes/warnings and is not necessarily a failure.
-Incorrect FCS counts explicitly invalid IEEE 802.15.4 checksums. N/A
-for FCS means the sniffer/dissector has provided no usable FCS status;
-it does not mean zero errors. These live counters cover retained packets in
-the latest session and do not measure capture-dropped frames. Their
-historical counterparts appear in the packet activity panel.
-
-### 9. Channel airtime
-
-![Channel airtime](docs/screenshots/09-channel-airtime.png)
-
-Shows estimated rolling-channel utilization, milliseconds occupied
-and frames with a usable length. The two tables rank estimated usage
-by network (including foreign/unresolved traffic) and by source device.
-Each captured frame is counted once for its transmitter. The estimate
-uses the 250 kbit/s IEEE 802.15.4 physical rate plus six PHY bytes and
-does not measure unseen traffic, access contention or actual radio
-busy time. If retention shortens the requested window, the denominator
-uses the remaining retained time.
-
-### 10. Networks
-
-![Networks](docs/screenshots/10-networks.png)
-
-Network groups are scoped by PAN and Extended PAN identities, with the
-exported coordinator label when resolvable. Packet counts and last seen
-refer to the retained data in the current capture. Foreign and
-ambiguous identities are not silently assigned to your own coordinator.
-
-### 11. Most active devices
-
-![Most active devices](docs/screenshots/11-most-active-devices.png)
-
-Ranks cross-layer endpoint appearances (NWK where available, WPAN
-short-address fallback) and shows device names, network-scoped
-identities, layer coverage and status. Because both directions are
-counted, the sum is not a unique packet count. Selecting a name
-opens Device message details to examine the traffic.
-
-### 12. Zigbee routing topology
+#### Routing topology
 
 ![Routing topology](docs/screenshots/12-routing-topology.png)
 
@@ -670,7 +673,46 @@ The tables below list evidence, frames and source-route/Route Record
 paths. This is a passive view of observed/reported connectivity, not a
 complete authoritative dump of live router tables.
 
-### 13. Device link and routing history
+#### Communication graph
+
+![Device communication graph](docs/screenshots/14-communication-graph.png)
+
+Directed arrows represent observed logical origin/destination
+exchanges, unlike the radio-hop routing topology. Edge labels show
+packet counts and principal message types. Filter by time range,
+network, focus device, message type, broadcast inclusion, minimum
+frames and maximum links. Select an arrow or connection row to inspect
+the direction, packet count and message breakdown. Bad-FCS frames and
+unassignable traffic are reported separately; the graph does not prove
+successful delivery.
+
+### Devices
+
+<!-- screenshot:25-devices-tab.png|Devices tab — battery and activity -->
+
+#### Battery & activity
+
+![Battery and device activity](docs/screenshots/18-battery-device-activity.png)
+
+The summary cards distinguish known devices, battery classification,
+fresh low battery readings and confirmed inactivity coverage. Filter by
+coordinator, battery/inactivity status or search. Each device row
+displays the latest reported or unknown percentage, report time, measured
+voltage, last source transmission, timeout and coverage state. Use
+Device history to investigate radio activity. Actual raised/recovered
+incidents, including battery and inactivity, appear in Automatic alerts.
+
+#### Battery detail — history and adaptive learning
+
+<!-- screenshot:19-adaptive-battery-detail.png|Adaptive battery detail and voltage/percentage history -->
+
+Select Battery detail in a device row to inspect normalized battery events,
+reported versus estimated values, reporting intervals, learning status,
+historical discharge evidence and lifetime-estimate confidence where
+available. Missing values remain unknown; IAS flags are distinct from
+numerical battery readings.
+
+#### Device history
 
 ![Device link and routing history](docs/screenshots/13-device-history.png)
 
@@ -684,20 +726,7 @@ advertised source-route transitions; the historical route-record
 table shows paths. Empty measurements are gaps, not zeros. This
 panel opens from diagnostics, alerts and device details.
 
-### 14. Device communication graph
-
-![Device communication graph](docs/screenshots/14-communication-graph.png)
-
-Directed arrows represent observed logical origin/destination
-exchanges, unlike the radio-hop routing topology. Edge labels show
-packet counts and principal message types. Filter by time range,
-network, focus device, message type, broadcast inclusion, minimum
-frames and maximum links. Select an arrow or connection row to inspect
-the direction, packet count and message breakdown. Bad-FCS frames and
-unassignable traffic are reported separately; the graph does not prove
-successful delivery.
-
-### 15. Device message details
+#### Device messages
 
 ![Device message details](docs/screenshots/15-device-messages.png)
 
@@ -709,27 +738,133 @@ frames without decoding claims unsupported by TShark. Click through
 to link and routing history. This panel depends on the decoded fields
 available for the capture; no raw payload or network key is shown.
 
-### 16. Recent packets
+#### Foreign devices
 
-![Recent packets](docs/screenshots/16-recent-packets.png)
+<!-- screenshot:28-foreign-devices.png|Foreign devices — address and manufacturer evidence -->
 
-A newest-first live packet list. Search name, address, PAN/EPID,
-protocol or decoded message/cluster. Rows show timestamp, source and
-destination, message type, protocol, length, and resolution information.
-The buffer is intentionally bounded; use the raw PCAP (if enabled) in
-Wireshark or SQLite/history APIs for deeper analysis.
+This new view lists observed sources on PAN IDs not present in the
+capture's frozen device map. Choose a retained time range (up to 30 days),
+channel and PAN ID, and search by address, IEEE, manufacturer, vendor or
+model. Sort every column. Counts refer to captured source frames, not
+unique application messages. Rows are scoped to capture session, channel
+and PAN, so foreign short addresses are never treated as persistent IDs.
+IEEE-only observations have their own rows; ambiguous or conflicting
+identities do not receive inferred vendor labels.
+
+Additional identity evidence is shown only when available:
+
+- **Reported manufacturer / model** — standard decoded Basic cluster
+  attributes 0x0004 and 0x0005, not a guessed retail name.
+- **IEEE vendor (inferred)** — offline IEEE address-prefix assignment,
+  which may identify a module/chip supplier rather than the retail brand.
+  An IEEE source seen in a direct security header is explicitly labeled
+  as a hint, not an authenticated identity.
+- **Advertised ExtPANID** — beacon evidence on the same session and PAN,
+  not proof that each source belongs to that ExtPANID. Multiple IDs are
+  shown as conflicting.
+- **Direct LQI**, frame counts and first/last observation — sniffer-side
+  observations, not link quality measured by the foreign device or
+  evidence of its present availability.
+
+To enable vendor inference, run once on the existing capture host with
+Wireshark/TShark installed, from the project directory:
+
+```bash
+mkdir -p config
+tshark -G manuf > config/ieee_manufacturers.txt
+```
+
+The optional file is read by the API from the existing read-only config
+mount, with longest matching IEEE /24, /28 or /36 prefix. It is not
+downloaded or bundled by ZigbeeMonitor; no online address lookup is made.
+No restart is required when the file is added or updated. Direct API
+installations may supply `--manufacturers-file /path/to/manuf`.
+
+Most foreign networks are encrypted and may expose only short addresses.
+No device queries, joins, key discovery or additional Zigbee messages
+are generated. A foreign PAN is not an intrusion or authorization
+decision. A foreign network sharing a known PAN ID cannot reliably be
+distinguished by the existing resolver; if no device map is configured,
+all unrecognized PANs are classified as foreign. Other 802.15.4 traffic
+can also be seen. Missing values are unknown, not zero or guessed.
+
+Upgrade the capture writer to record the additional evidence; the read-only
+API still works with earlier retained rows (short-address observations
+only). The new columns follow existing packet retention, including with
+PCAP generation disabled.
+
+### Alerts
+
+<!-- screenshot:26-alerts-tab.png|Alerts tab — active incidents and navigation -->
+
+#### Active alerts
+
+![Automatic network alerts](docs/screenshots/02-automatic-alerts.png)
+
+The API evaluates configured completed windows independently of any
+historical filters in the browser. Cards show active alerts, pending
+threshold breaches, monitor state and the last evaluation. MQTT delivery
+shows broker status, pending events and last publication when enabled.
+Filter incidents by scope, metric or device; inspect latest/threshold
+values, peaks, timestamps and evidence. Use Device history or Health
+trends to investigate. Expand Alert configuration to view active
+rules and Alert history for finished incidents; optional browser
+notifications are separate from MQTT. Edit `config/alerts.json` for
+monitor rules, not the visualization's health filters. Insufficient
+or pruned evidence never proves recovery.
+
+#### Incident history — alerts and recoveries
+
+<!-- screenshot:22-alert-recovery-timeline.png|Historical alert and recovery timeline -->
+
+Select a retained time range; filter by coordinator, scope, issue and
+outcome. Inspect the incident timeline, duration, recovery evidence and
+sortable incident table. Historical coverage and monitor gaps remain
+explicit; a missing recovery is not inferred as healthy.
+
+### System
+
+<!-- screenshot:27-system-tab.png|System tab — capture and diagnostics -->
+
+#### Capture & diagnostics
+
+![Error counters](docs/screenshots/08-error-counters.png)
+
+Malformed indicates dissector-flagged protocol errors; truncated means
+the captured bytes are shorter than the expected frame; expert info
+covers Wireshark notes/warnings and is not necessarily a failure.
+Incorrect FCS counts explicitly invalid IEEE 802.15.4 checksums. N/A
+for FCS means the sniffer/dissector has provided no usable FCS status;
+it does not mean zero errors. These live counters cover retained packets in
+the latest session and do not measure capture-dropped frames. Their
+historical counterparts appear in the packet activity panel.
+
+#### Storage & retention
+
+![Storage and retention](docs/screenshots/17-storage-retention.png)
+
+Inspect capture files, SQLite's actual file lengths including WAL and
+reusable space, alert database size, free filesystem capacity and
+retention settings. The usage bars compare managed file lengths and
+in-use database pages to policy targets. The configured and applied
+policies are distinct when a restart or CLI override is involved. Storage
+statistics in this example use the disposable demo filesystem.
 
 #### Reproduce the screenshots
 
 The optional script `scripts/generate_dashboard_screenshots.py` creates
 a temporary synthetic capture database, serves the compiled dashboard
-on a loopback-only port via FastAPI and captures the real panels with
-Playwright. No project data or credentials are read. Install Playwright
-as a development-only dependency and build the frontend first:
+on a loopback-only port via FastAPI and captures all six tabs and the
+individual panels with Playwright. No project data or credentials are
+read. On a successful full run, it replaces the 28 screenshot images
+and fills the screenshot slots and status in this README. An incomplete
+run preserves the previously saved images; a custom `--output` directory
+does not edit this README. Install Playwright as a development-only
+dependency and build the frontend first:
 
 ```bash
 (cd frontend && npm ci && npm run build)
-python3 -m pip install playwright
+python3 -m pip install -r requirements-dashboard.txt playwright
 python3 -m playwright install chromium
 python3 scripts/generate_dashboard_screenshots.py
 # Or --chromium /path/to/chromium

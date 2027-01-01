@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {useEffect,useState} from "react";
 import SortableTable from "./SortableTable";
 import {HistoryRange,duration,fmt,stamp} from "./HistoricalControls";
@@ -38,6 +39,7 @@ export function Heatmap({cells,metric,kind}:{cells:Cell[];metric:HeatMetric;kind
 }
 
 export default function TrafficPatterns({api}:{api:string}){
+  const active=useViewActive();
   const [seconds,setSeconds]=useState(3600),[channel,setChannel]=useState(""),[network,setNetwork]=useState("");
   const [attribution,setAttribution]=useState<Attribution>("source"),[rank,setRank]=useState<Rank>("packets"),[limit,setLimit]=useState(25);
   const [metric,setMetric]=useState<HeatMetric>("rate"),[zone,setZone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC");
@@ -47,6 +49,7 @@ export default function TrafficPatterns({api}:{api:string}){
   if(channel)p.set("channel",channel);if(network)p.set("network_id",network);
   const query=p.toString(),data=last?.key===query?last.data:null;
   useEffect(()=>{
+    if(!active)return;
     const abort=new AbortController();let alive=true;
     async function load(){
       setBusy(true);setError("");
@@ -58,7 +61,7 @@ export default function TrafficPatterns({api}:{api:string}){
       finally{if(alive)setBusy(false)}
     }
     void load();return()=>{alive=false;abort.abort()};
-  },[api,query,revision]);
+  },[active,api,query,revision]);
   const nets=last?.data.networks||[],names=new Map(nets.map(n=>[n.epid,n.name]));
   const topMax=Math.max(1,...(data?.talkers||[]).map(r=>rankValue(r,rank)||0));
   return <section className="panel" id="historical-traffic-patterns">

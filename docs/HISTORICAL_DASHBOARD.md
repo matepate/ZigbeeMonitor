@@ -1,5 +1,68 @@
 # Historical dashboard
 
+## Tabbed dashboard
+
+The six primary tabs and sixteen views organize the existing dashboard
+without removing its data, charts, controls or the original 24 sortable
+tables. The foreign device inventory adds one more.
+
+| Main tab | View | Panels |
+| --- | --- | --- |
+| Overview | Overview | Compact live KPI summary, sampled recent packet activity, active incidents, coordinator incident snapshot and battery overview; drill-downs to full views |
+| Traffic | Live traffic | Channel airtime and most active devices |
+| Traffic | History | Packet activity and coordinator/device historical activity |
+| Traffic | Top talkers & heatmaps | Historical top talkers and all three activity heatmaps |
+| Traffic | Recent packets | Recent packet table |
+| Networks | Health | Known networks, network health and device diagnostics, health trends and airtime correlation |
+| Networks | Routing topology | Routing topology, filters, link quality and routes |
+| Networks | Communication graph | Communication graph and message types |
+| Devices | Battery & activity | Device monitoring, learning, battery detail and battery history |
+| Devices | Device history | Link quality and route changes over time |
+| Devices | Device messages | Device message, cluster and security breakdowns |
+| Devices | Foreign devices | Foreign PAN source groups, IEEE evidence, reported manufacturer/model and offline vendor inference |
+| Alerts | Active alerts | Automatic alert status, active/pending incidents, notification controls and recent transitions |
+| Alerts | Incident history | Historical alert and recovery timeline and incident table |
+| System | Capture & diagnostics | Capture status and error counters |
+| System | Storage & retention | Storage, retention and disk usage |
+
+The Overview activity chart summarizes only the bounded live packet cache
+from the most recent minute of observations; it is not the full
+SQLite historical aggregation. The coordinator snapshot reflects active
+incidents, not a complete network health assessment. Use the other views
+for the full underlying metrics.
+
+Each tab remembers its most recently selected subview. Visited panels
+remain mounted, preserving local filters, table sorting and selections
+during tab changes. A full reload restores the bookmarked route but
+resets in-memory controls to their defaults. Direct URLs such as
+`#traffic/patterns` and older links such as `#health-trends` open the correct
+view. Device drill-downs select the destination device; alert links open
+the corresponding diagnostic view. Tab controls support Left/Right and
+Home/End keys, and visible ECharts instances resize after navigation.
+
+Panels mount when first opened. Hidden historical, topology and device
+detail views stop their timers and abort frontend requests; a new request
+refreshes them when revisited. A query already executing in SQLite may
+still finish server-side. The existing base live API/WS snapshot and alert
+polling remain global so connection status, alert badges and browser
+notifications continue in every view. The battery monitoring snapshot is
+shared between Overview and Battery & activity. The original tabbed layout requires
+no DB migration or capture restart. The Foreign devices extension adds
+optional packet columns and has its own upgrade steps below. No additional
+Zigbee traffic is generated. The original theme and responsive layout remain, with
+consistent panel gutters.
+
+For the Foreign devices update, restart the updated single capture writer
+and rebuild both API and web (`docker compose up -d --build api web`). The updated
+`scripts/generate_dashboard_screenshots.py` opens individual tabs and checks
+navigation, retained filter/selection state and the existing synthetic
+data before taking screenshots. A full run generates 28 images, including
+all six main tabs and the individual panels, and updates the README
+automatically. An incomplete render leaves the checked-in images intact;
+see the README screenshot status for whether they have been regenerated.
+
+
+
 ## Historical packet activity
 
 The **Packet activity & historical traffic** panel replaces the former
@@ -268,3 +331,62 @@ ranges can be expensive in busy networks; start with 24 hours and expand
 as needed. Existing dashboard screenshots are from previous versions;
 the latest panel has build and regression validation but has not been
 rendered in a deployed browser here.
+
+## Foreign device observations
+
+The **Devices → Foreign devices** view aggregates valid source
+observations from retained packets on the selected channel and time range.
+The underlying definition of foreign is the capture's frozen map of PAN
+IDs, not a security judgment or a claim that the source is Zigbee-certified.
+An unknown short address within a known PAN is not counted as foreign.
+The same short address on different PANs, channels or capture sessions
+remains independent. A reused short address within one session is only
+an observed address group; multiple EUI values or multiple advertised
+ExtPANIDs suppress identity/manufacturer assignment. Broadcast, reserved,
+source-less and explicitly bad-FCS/malformed/truncated frames are excluded.
+IEEE-only sources are kept separately, never guessed into short-address
+rows. Forwarded NWK sources are not assigned a relay's MAC EUI or LQI.
+
+The capture writer adds five nullable columns to the existing packet table:
+`foreign_src_ieee`, `foreign_ieee_evidence`, `foreign_manufacturer`,
+`foreign_model`, and `foreign_beacon_epid`. The latter four preserve
+evidence/provenance, not raw payloads or keys. Old schema reads yield
+short-address groups with unknown additional evidence. Retention uses
+the existing packet pruning, and no new persistent device population or
+alert rules are created for foreign devices.
+
+Manufacturer/model values require a decoded standard Basic Report
+Attributes or Read Attributes Response, correct direction, coherent
+attribute/type/string lists, and successful status for read responses.
+The Wireshark field references for [ZCL strings](https://www.wireshark.org/docs/dfref/z/zbee_zcl.html)
+and [NWK extended sources and beacons](https://www.wireshark.org/docs/dfref/z/zbee_nwk.html)
+list these fields in Wireshark 4.2. Flattened EK fields may not expose
+enough evidence to decode particular captures. A security nonce source is
+only used as a lower-confidence hint in a direct, matching NWK/MAC
+sender frame with explicit NWK security and one extended-nonce flag.
+It is not proof of authenticity. A forwarded router's nonce is not
+assigned to the logical NWK origin. Dissector-resolved NWK EUI is labeled
+separately. Bad or conflicting evidence stays unknown.
+
+The optional local Wireshark manufacturer listing is created using
+`tshark -G manuf > config/ieee_manufacturers.txt` (see
+[Wireshark User's Guide](https://www.wireshark.org/docs/wsug_html_chunked/ChAppFilesConfigurationSection.html)).
+The API uses the longest /24, /28 or /36 prefix; local or group addresses
+are not looked up. A prefix assignee is not necessarily the device brand,
+so reported manufacturer, model and vendor remain separate fields.
+
+```bash
+curl 'http://localhost:8000/api/foreign-devices?channel=11&window_seconds=86400'
+curl 'http://localhost:8000/api/foreign-devices?channel=11&window_seconds=3600&pan_id=32001&search=demo'
+```
+
+Parameters: range 60–2,592,000 seconds, optional channel (11–26; defaults
+to latest), optional numeric PAN ID (0–65534), search up to 128 characters,
+limit (1–1000) and offset. Counts are source appearances, including
+repeated captures/retransmissions, and not distinct retail devices.
+Results include first/last seen, direct LQI and samples, IEEE provenance,
+reported manufacturer and model, inferred vendor and advertised network
+ID, and selected-channel capture-session coverage. The frontend sorts
+all loaded rows and pauses polling when hidden; long ranges are queried
+only on selection, tab entry, or manual refresh. A history query can
+scan many retained packet rows, so start with short windows.

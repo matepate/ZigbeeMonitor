@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import SortableTable from "./SortableTable";
 import {memo,useEffect,useState} from "react";
 
@@ -13,9 +14,10 @@ function VerificationBadge({level,legacy}:{level?:string,legacy?:boolean|number}
 }
 const stamp=(t:number|null|undefined)=>t==null?"—":new Date(t*1000).toLocaleString();
 const duration=(s:number|null|undefined)=>s==null?"—":s>=86400?fmt(s/86400)+" d":s>=3600?fmt(s/3600)+" h":s>=60?fmt(s/60)+" min":fmt(Math.max(0,s),0)+" s";
-function usePoll(api:string,path:string,interval:number){
+function usePoll(api:string,path:string,interval:number,enabled:boolean){
   const [data,setData]=useState<Row|null>(null),[error,setError]=useState("");
   useEffect(()=>{
+    if(!enabled)return;
     let live=true,timer=0;const controller=new AbortController();
     async function poll(){
       try{const r=await fetch(api+path,{signal:controller.signal,cache:"no-store"});
@@ -25,9 +27,14 @@ function usePoll(api:string,path:string,interval:number){
       finally{if(live)timer=window.setTimeout(poll,interval)}
     }
     void poll();return()=>{live=false;controller.abort();window.clearTimeout(timer)};
-  },[api,path,interval]);
+  },[enabled,api,path,interval]);
   return {data,error};
 }
+export function useDeviceMonitoring(api:string,enabled:boolean){
+  return usePoll(api,"/api/device-monitoring",5000,enabled);
+}
+export type DeviceMonitoringSnapshot=ReturnType<typeof useDeviceMonitoring>;
+
 function Progress({value,color}:{value:number;color:string}){
   return <div className="monitor-track" aria-hidden="true"><i style={{width:Math.max(0,Math.min(100,value))+"%",background:color}}/></div>;
 }
@@ -45,7 +52,7 @@ function Policy({p}:{p:Row}){
   </div>;
 }
 function StoragePanelImpl({api}:{api:string}){
-  const {data:d,error}=usePoll(api,"/api/storage",15000);
+  const {data:d,error}=usePoll(api,"/api/storage",15000,useViewActive());
   const p=d?.pcap,db=d?.database,a=d?.alerts_database,applied=d?.applied_retention,configured=d?.configured_retention;
   const policy=applied||configured;
   const pcapBudget=policy?.enabled&&policy.pcap.max_total_mib?policy.pcap.max_total_mib*1048576:null;
@@ -82,8 +89,9 @@ function StoragePanelImpl({api}:{api:string}){
 }
 const batteryLabels:Record<string,string>={not_identified:"Not identified",unknown:"No valid % report",stale:"Stale reading",low:"Low battery",ok:"Normal"};
 const idleLabels:Record<string,string>={disabled:"Not monitored",capture_unavailable:"Capture unavailable",network_unobserved:"Network not observed",warming_up:"Observing",learning:"Learning / irregular",inactive:"Inactive",active:"Active"};
-function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
-  const {data:d,error}=usePoll(api,"/api/device-monitoring",5000);
+function DeviceMonitorImpl({api,snapshot,onOpenHistory}:{api:string;snapshot:DeviceMonitoringSnapshot;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+  const active=useViewActive();
+  const {data:d,error}=snapshot;
   const [network,setNetwork]=useState("all"),[filter,setFilter]=useState("all"),[query,setQuery]=useState("");
   const [manufacturer,setManufacturer]=useState("all"),[model,setModel]=useState("all"),[verification,setVerification]=useState("all");
   const [selected,setSelected]=useState<Row|null>(null);
@@ -92,6 +100,7 @@ function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:st
   const [historyTruncated,setHistoryTruncated]=useState(false),[historyLoading,setHistoryLoading]=useState(false);
   const historyKey=selected?.stable_key||selected?.device_key;
   useEffect(()=>{
+    if(!active)return;
     if(!historyKey){setEvents([]);setHistoryLoading(false);return}
     const controller=new AbortController();
     setEvents([]);setHistoryError("");setHistoryTruncated(false);setHistoryLoading(true);
@@ -101,7 +110,7 @@ function DeviceMonitorImpl({api,onOpenHistory}:{api:string;onOpenHistory:(key:st
       .catch(e=>{if(!controller.signal.aborted)setHistoryError(String(e))})
       .finally(()=>{if(!controller.signal.aborted)setHistoryLoading(false)});
     return ()=>controller.abort();
-  },[api,historyKey,historySeconds,historyRevision]);
+  },[active,api,historyKey,historySeconds,historyRevision]);
   const all:Row[]=d?.devices||[],cfg=d?.settings;
   const manufacturers=[...new Set(all.map(r=>r.manufacturer).filter(Boolean))].sort();
   const models=[...new Set(all.filter(r=>manufacturer==="all"||r.manufacturer===manufacturer).map(r=>r.model_id).filter(Boolean))].sort();

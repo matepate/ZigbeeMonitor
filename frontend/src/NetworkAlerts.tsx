@@ -22,9 +22,9 @@ const reasons:Record<string,string>={threshold_cleared:"Recovery threshold met",
 const statusLabels:Record<string,string>={starting:"Starting",monitoring:"Monitoring",warming_up:"Waiting for a complete window",waiting_for_capture:"Waiting for capture",capture_ended:"Capture ended",capture_stale:"Capture heartbeat stale",capture_retention_gap:"Packet window pruned · device state only",disabled:"Disabled",error:"Paused · error"};
 const ruleLabels:Record<string,string>={channel_airtime_pct:"Channel airtime",network_retry_pct:"Coordinator MAC repeat rate",device_retry_pct:"Device MAC repeat rate",network_hop_changes:"Coordinator hop changes",device_hop_changes:"Device hop changes",network_advertised_changes:"Coordinator advertised path changes",device_advertised_changes:"Device advertised path changes"};
 
-function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+// One shared poll and notification owner, independent of the visible tab.
+export function useAlertMonitor(api:string){
   const [data,setData]=useState<Response|null>(null),[error,setError]=useState("");
-  const [scope,setScope]=useState<"all"|Scope>("all"),[metric,setMetric]=useState<"all"|Metric>("all"),[search,setSearch]=useState("");
   const [notify,setNotify]=useState(false),[perm,setPerm]=useState(typeof Notification==="undefined"?"unsupported":Notification.permission);
   const seen=useRef<Set<number>|null>(null), notificationRef=useRef(false);
   useEffect(()=>{
@@ -63,6 +63,14 @@ function NetworkAlerts({api,onOpenHistory}:{api:string;onOpenHistory:(key:string
     }
     void poll();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
   },[api]);
+  return {data,error,notify,perm,toggleNotification};
+}
+export type AlertMonitorSnapshot=ReturnType<typeof useAlertMonitor>;
+export const formatAlertValue=value;
+
+function NetworkAlerts({monitor,onOpenHistory}:{monitor:AlertMonitorSnapshot;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+  const {data,error,notify,perm,toggleNotification}=monitor;
+  const [scope,setScope]=useState<"all"|Scope>("all"),[metric,setMetric]=useState<"all"|Metric>("all"),[search,setSearch]=useState("");
   const m=data?.monitor,c=m?.config,mqtt=data?.mqtt;
   const filtered=(rows:Incident[])=>rows.filter(a=>(scope==="all"||a.scope===scope)&&(metric==="all"||a.metric===metric)&&
     (!search.trim()||[a.name,a.scope_id,a.network_id,a.session_id,a.label].join(" ").toLowerCase().includes(search.trim().toLowerCase())));

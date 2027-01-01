@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {SESSION_RANGES,refreshInterval} from "./historyRanges";
 import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -41,6 +42,7 @@ const compare=(s:Sort,a:Device,b:Device)=>{
 };
 
 function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSessionId?:number;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+  const active=useViewActive();
   const [session,setSession]=useState(0),[sessions,setSessions]=useState<Session[]>([]);
   const [rangeRevision,setRangeRevision]=useState(0);
   const [seconds,setSeconds]=useState(900),[network,setNetwork]=useState("");
@@ -53,6 +55,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
   const choosePrimary=(key:string)=>{setPrimary(key);if(!key||key===secondary)setSecondary("");};
   useEffect(()=>{setPrimary("");setSecondary("");},[sid]);
   useEffect(()=>{
+    if(!active)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();
     async function load(){
       try{
@@ -63,7 +66,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
       finally{if(alive)timer=window.setTimeout(load,30000);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,liveSessionId]);
+  },[active,api,liveSessionId]);
   const query=useMemo(()=>{
     const p=new URLSearchParams({window_seconds:String(seconds),quality_mode:quality,change_threshold:String(changes),retry_threshold_pct:String(retryRate),min_retry_frames:String(minFrames),include_timeline:"true",timeline_bin_seconds:String(bin)});
     if(primary)p.set("timeline_devices",[primary,secondary].filter(Boolean).join(","));
@@ -72,6 +75,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
   const data=latest?.key===query?latest.data:null;
   const options=latest?.data.networks||[];
   useEffect(()=>{
+    if(!active)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();setError("");
     async function load(){
       try{
@@ -83,7 +87,7 @@ function NetworkHealth({api,liveSessionId,onOpenHistory}:{api:string;liveSession
       finally{const interval=refreshInterval(seconds,15000);if(alive&&interval!==null&&(!session||session===liveSessionId))timer=window.setTimeout(load,interval);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,query,session,liveSessionId,rangeRevision]);
+  },[active,api,query,session,liveSessionId,rangeRevision]);
   const stats=network?data?.networks.find(n=>n.id===network):data?.summary;
   const labels=useMemo(()=>new Map((data?.networks||[]).map(n=>[n.id,n.name])),[data]);
   const rows=useMemo(()=>{

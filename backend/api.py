@@ -34,6 +34,7 @@ if __package__:
     from .traffic_history import traffic_history, MAX_WINDOW_SECONDS
     from .activity_history import activity_history
     from .traffic_patterns import traffic_patterns
+    from .foreign_devices import foreign_devices
     from .incident_history import incident_history, MAX_INCIDENT_WINDOW
     from .alerts import AlertStore, AlertMonitor, read_config
     from .device_monitor import read_activity, KEY
@@ -52,6 +53,7 @@ else:
     from traffic_history import traffic_history, MAX_WINDOW_SECONDS
     from activity_history import activity_history
     from traffic_patterns import traffic_patterns
+    from foreign_devices import foreign_devices
     from incident_history import incident_history, MAX_INCIDENT_WINDOW
     from alerts import AlertStore, AlertMonitor, read_config
     from device_monitor import read_activity, KEY
@@ -466,7 +468,8 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
                alerts_config: str | Path | None = None, alerts_database: str | Path | None = None,
                enable_alert_monitor: bool = True, mqtt_config: str | Path | None = None,
                same_origin: bool | None = None, capture_dir: str | Path | None = None,
-               retention_config: str | Path | None = None) -> FastAPI:
+               retention_config: str | Path | None = None,
+               manufacturers_path: str | Path | None = None) -> FastAPI:
     if same_origin is None:
         same_origin = os.getenv("ZIGBEE_SAME_ORIGIN", "0") == "1"
     repo = DashboardRepository(Path(db_path))
@@ -477,6 +480,7 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     pcap_dir=Path(capture_dir) if capture_dir is not None else repo.db_path.parent/"captures"
     retention_path=Path(retention_config) if retention_config is not None else Path(__file__).resolve().parent.parent/"config"/"retention.json"
     store = AlertStore(alert_path)
+    manuf_path=Path(manufacturers_path) if manufacturers_path is not None else Path(__file__).resolve().parent.parent/"config"/"ieee_manufacturers.txt"
     monitor = AlertMonitor(repo.db_path,store,config_path)
     mqtt_path=Path(mqtt_config) if mqtt_config is not None else Path(__file__).resolve().parent.parent/"config"/"mqtt.json"
     publisher=MQTTPublisher(store,mqtt_path,required=mqtt_config is not None)
@@ -545,6 +549,21 @@ def create_app(db_path: str | Path = "data/zigbee_monitor.sqlite3", poll_interva
     @app.get("/api/devices")
     def devices(limit: int = Query(100, ge=1, le=1000)):
         return repo.devices(limit)
+
+    @app.get("/api/foreign-devices")
+    def foreign_devices_endpoint(window_seconds: int = Query(3600,ge=60,le=MAX_WINDOW_SECONDS),
+                                 channel: int | None = Query(None,ge=11,le=26),
+                                 pan_id: int | None = Query(None,ge=0,le=65534),
+                                 search: str = Query("",max_length=128),
+                                 limit: int = Query(1000,ge=1,le=1000),
+                                 offset: int = Query(0,ge=0,le=1000000)):
+        try:
+            with closing(open_db(repo.db_path)) as db:
+                db.execute("BEGIN")
+                return foreign_devices(db,window_seconds,channel,pan_id,search,limit,offset,
+                                       time.time(),manuf_path)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
 
     @app.get("/api/packets")
     def packets(limit: int = Query(100, ge=1, le=1000), after_id: int | None = None):
@@ -781,9 +800,10 @@ def main():
     parser.add_argument("--mqtt-config", type=Path, help="MQTT publisher JSON (default: config/mqtt.json, optional)")
     parser.add_argument("--capture-dir",type=Path,help="Directory to measure PCAP files (default: captures next to DB)")
     parser.add_argument("--retention-config",type=Path,help="Retention JSON file used for comparison (default: config/retention.json)")
+    parser.add_argument("--manufacturers-file",type=Path,help="Optional offline Wireshark manuf listing; defaults to config/ieee_manufacturers.txt")
     args = parser.parse_args()
     import uvicorn
-    uvicorn.run(create_app(args.database, args.poll_interval, args.alerts_config, args.alerts_database, mqtt_config=args.mqtt_config,capture_dir=args.capture_dir,retention_config=args.retention_config), host=args.host, port=args.port, workers=1, timeout_graceful_shutdown=15, access_log=not args.no_access_log)
+    uvicorn.run(create_app(args.database, args.poll_interval, args.alerts_config, args.alerts_database, mqtt_config=args.mqtt_config,capture_dir=args.capture_dir,retention_config=args.retention_config,manufacturers_path=args.manufacturers_file), host=args.host, port=args.port, workers=1, timeout_graceful_shutdown=15, access_log=not args.no_access_log)
 
 
 app = create_app()

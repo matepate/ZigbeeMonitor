@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {SESSION_RANGES,refreshInterval} from "./historyRanges";
 import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -28,19 +29,24 @@ const securityLabels: Record<string, string> = {
 function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHistory }: {
   api: string; devices: Device[]; selected: string; onSelect: (key: string) => void; sessionId?: number; onOpenHistory: (key:string)=>void;
 }) {
+  const active=useViewActive();
   const [rangeRevision,setRangeRevision]=useState(0);
   const [windowSeconds, setWindowSeconds] = useState(300);
   const [direction, setDirection] = useState<Direction>("both");
-  const [detail, setDetail] = useState<Detail | null>(null);
+  const [latest, setLatest] = useState<{key:string; data:Detail} | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const choices = useMemo(() => [...devices].filter(d => d.device_key).sort((a,b) => label(a).localeCompare(label(b))), [devices]);
   const effective = selected || devices.find(d => d.device_key)?.device_key || "";
 
+  const detailKey=JSON.stringify([api,effective,windowSeconds,sessionId]);
+  const detail=latest?.key===detailKey?latest.data:null;
+
   useEffect(() => { if (!selected && effective) onSelect(effective); }, [selected, effective, onSelect]);
 
   useEffect(() => {
-    setDetail(null); setError("");
+    if(!active)return;
+    setError("");
     if (!effective) return;
     let alive = true;
     let timer: number | undefined;
@@ -51,7 +57,7 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHis
         const response = await fetch(`${api}/api/device-messages?${params}`, { signal: controller.signal });
         if (!response.ok) throw new Error(response.status === 404 ? "Device-message API not found. Restart the updated backend." : `API status ${response.status}`);
         const result: Detail = await response.json();
-        if (alive) { setDetail(result); setError(""); }
+        if (alive) { setLatest({key:detailKey,data:result}); setError(""); }
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : "Unable to load message statistics");
       } finally {
@@ -60,7 +66,7 @@ function DeviceMessages({ api, devices, selected, onSelect, sessionId, onOpenHis
     };
     void load();
     return () => { alive = false; controller.abort(); window.clearTimeout(timer); };
-  }, [api, effective, windowSeconds, sessionId,rangeRevision]);
+  }, [active,api, effective, windowSeconds, detailKey,rangeRevision]);
 
   const count = (r: Counts) => direction === "both" ? r.endpoint_count : r[direction];
   const matches = (r: Message) => `${r.message_type} ${r.cluster_name || ""} ${hex(r.cluster_id)}`.toLowerCase().includes(query.trim().toLowerCase());

@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {SESSION_RANGES,refreshInterval} from "./historyRanges";
 import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -50,6 +51,7 @@ function positions(nodes:Node[], focus:string) {
 }
 
 function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:number;onOpenDevice:(key:string)=>void}) {
+  const active=useViewActive();
   const [rangeRevision,setRangeRevision]=useState(0);
   const [windowSeconds,setWindowSeconds]=useState(300);
   const [network,setNetwork]=useState("");
@@ -74,6 +76,7 @@ function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:
   // draw old results under new filter labels.
   const options=latest?.result;
   useEffect(()=>{
+    if(!active)return;
     let alive=true; let timer:number|undefined;
     const controller=new AbortController();
     setError("");
@@ -87,7 +90,7 @@ function CommunicationGraph({api,sessionId,onOpenDevice}:{api:string;sessionId?:
       finally{const interval=refreshInterval(windowSeconds,5000);if(alive&&interval!==null)timer=window.setTimeout(load,interval);}
     };
     void load(); return()=>{alive=false;controller.abort();window.clearTimeout(timer);};
-  },[api,key,params,rangeRevision]);
+  }, [active,api,key,params,rangeRevision]);
 
   const graphNodes=useMemo(()=>new Map((current?.nodes||[]).map(n=>[n.id,n])),[current]);
   const selected=current?.links.find(l=>l.id===selectedId)||current?.links[0];

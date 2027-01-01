@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {useEffect,useMemo,useState} from "react";
 import ReactECharts from "echarts-for-react";
 import SortableTable from "./SortableTable";
@@ -17,6 +18,7 @@ const metricLabel:Record<Metric,string>={packets:"Involved frames",source:"Sourc
 const PAGE=1000;
 
 export default function ActivityHistory({api}:{api:string}){
+  const active=useViewActive();
   const [scope,setScope]=useState<Scope>("coordinator"),[seconds,setSeconds]=useState(3600),[channel,setChannel]=useState("");
   const [network,setNetwork]=useState(""),[search,setSearch]=useState(""),[offset,setOffset]=useState(0),[revision,setRevision]=useState(0);
   const [keys,setKeys]=useState<string[]>([]),[metric,setMetric]=useState<Metric>("packets");
@@ -26,6 +28,7 @@ export default function ActivityHistory({api}:{api:string}){
   const query=p.toString(),data=last?.key===query?last.data:null;
   const reset=()=>{setKeys([]);setOffset(0)};
   useEffect(()=>{
+    if(!active)return;
     const abort=new AbortController();let alive=true,timer=0;
     async function load(){
       setBusy(true);setError("");
@@ -37,7 +40,7 @@ export default function ActivityHistory({api}:{api:string}){
       finally{if(alive){setBusy(false);if(seconds<=(scope==="device"?900:3600))timer=window.setTimeout(load,60000)}}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer)};
-  },[api,query,revision,seconds,scope]);
+  },[active,api,query,revision,seconds,scope]);
   const selected=data?.series.map(s=>s.entity_key)||keys;
   const chart=useMemo(()=>{
     if(!data)return null;

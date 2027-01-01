@@ -14,6 +14,7 @@ from typing import Any
 
 if __package__:
     from .inventory import load_metadata, normalize_ieee
+    from .foreign_devices import FOREIGN_COLUMNS, normalized_foreign_evidence, stored_evidence
     from .activity_history import endpoint_history_key
     from .battery_decoders import DecoderRegistry, legacy_battery
     from .retention import ensure_schema
@@ -23,6 +24,7 @@ if __package__:
     from .retry_metadata import RETRY_COLUMNS, extract_retry_metadata
 else:
     from inventory import load_metadata, normalize_ieee
+    from foreign_devices import FOREIGN_COLUMNS, normalized_foreign_evidence, stored_evidence
     from activity_history import endpoint_history_key
     from battery_decoders import DecoderRegistry, legacy_battery
     from retention import ensure_schema
@@ -190,7 +192,10 @@ def normalize_packet(packet: dict, channel: int, resolver=None, decoder_registry
         "is_malformed": bool(frame_len is not None and cap_len is not None and cap_len < frame_len) or Fields(layers).protocol("_ws.malformed"),
     }
  
-    metadata = resolver.resolve_packet(result)["source"].get("metadata") if resolver else None
+    resolution = resolver.resolve_packet(result) if resolver else None
+    metadata = resolution["source"].get("metadata") if resolution else None
+    if resolution is None or resolution["network"].get("status") == "foreign":
+        result.update(normalized_foreign_evidence(layers, result))
     invalid_battery_frame = result["is_malformed"] or result["is_truncated"] or str(result["fcs_status"]).lower().strip() in ("false","0","bad","invalid","incorrect")
     result["battery_events"] = [] if invalid_battery_frame else (decoder_registry or DecoderRegistry()).decode(layers,metadata)
     result["battery"] = legacy_battery(result["battery_events"])
@@ -426,7 +431,7 @@ class StatsStore:
         # NULL identifies legacy packets; new excluded endpoints use empty strings.
         self._ensure_column("src_activity_key", "TEXT")
         self._ensure_column("dst_activity_key", "TEXT")
-        for column, sql_type in {**MESSAGE_COLUMNS,**RETRY_COLUMNS}.items():
+        for column, sql_type in {**MESSAGE_COLUMNS,**RETRY_COLUMNS,**FOREIGN_COLUMNS}.items():
             self._ensure_column(column, sql_type)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_src_key ON packets(session_id,src_device_key,timestamp)")
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_packets_session_dst_key ON packets(session_id,dst_device_key,timestamp)")
@@ -475,16 +480,17 @@ class StatsStore:
     def add(self, packet: dict, resolved: dict) -> None:
         net, src, dst = resolved["network"], resolved["source"], resolved["destination"]
         epid = net.get("epid") or src.get("epid") or dst.get("epid")
+        foreign = stored_evidence(packet,resolved)
         self.db.execute(
             f"""INSERT INTO packets (
               id,session_id,timestamp,frame_number,channel,pan_id,epid,frame_length,protocols,
               nwk_frame_type,aps_cluster,zcl_cluster,src_nwk,src_mac16,src_address_layer,src_device_key,
               src_status,src_name,dst_nwk,dst_mac16,dst_address_layer,dst_device_key,dst_status,dst_name,
               lqi,rssi,fcs_status,coordinator_name,has_expert_info,is_truncated,is_malformed,
-              src_pan_id,dst_pan_id,topology_metadata,src_activity_key,dst_activity_key,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)}
+              src_pan_id,dst_pan_id,topology_metadata,src_activity_key,dst_activity_key,{",".join(MESSAGE_COLUMNS)},{",".join(RETRY_COLUMNS)},{",".join(FOREIGN_COLUMNS)}
             ) VALUES (MAX(COALESCE((SELECT MAX(id) FROM packets),0),
                   COALESCE((SELECT value FROM capture_retention_meta WHERE key='packet_highwater'),0))+1,
-                  {",".join("?" for _ in range(35 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS)))})""",
+                  {",".join("?" for _ in range(35 + len(MESSAGE_COLUMNS) + len(RETRY_COLUMNS) + len(FOREIGN_COLUMNS)))})""",
             (
                 self.session_id, packet["timestamp"], packet["frame_number"], packet["channel"],
                 packet["pan_id"], epid, packet["frame_length"], packet["protocols"],
@@ -500,6 +506,7 @@ class StatsStore:
                 endpoint_history_key(packet,dst,"dst",self.session_id),
                 *(packet.get(column) for column in MESSAGE_COLUMNS),
                 *(packet.get(column) for column in RETRY_COLUMNS),
+                *(foreign.get(column) for column in FOREIGN_COLUMNS),
             ),
         )
         # A strong MAC fingerprint identifies likely repeats only within one

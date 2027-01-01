@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {useEffect,useMemo,useState} from "react";
 import ReactECharts from "echarts-for-react";
 import SortableTable from "./SortableTable";
@@ -19,6 +20,7 @@ const scopes:Record<string,string>={channel:"Channel",network:"Coordinator",devi
 const PAGE=1000;
 
 export default function AlertHistory({api,onOpenHistory}:{api:string;onOpenHistory:(key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>void}){
+  const active=useViewActive();
   const [seconds,setSeconds]=useState(86400),[scope,setScope]=useState("all"),[metric,setMetric]=useState(""),[outcome,setOutcome]=useState("all");
   const [network,setNetwork]=useState(""),[search,setSearch]=useState(""),[offset,setOffset]=useState(0),[revision,setRevision]=useState(0);
   const [last,setLast]=useState<{key:string;data:Response}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
@@ -26,6 +28,7 @@ export default function AlertHistory({api,onOpenHistory}:{api:string;onOpenHisto
   if(metric)p.set("metric",metric);if(network)p.set("network_id",network);
   const query=p.toString(),data=last?.key===query?last.data:null;
   useEffect(()=>{
+    if(!active)return;
     const abort=new AbortController();let alive=true,timer=0;
     async function load(){
       setBusy(true);setError("");
@@ -37,7 +40,7 @@ export default function AlertHistory({api,onOpenHistory}:{api:string;onOpenHisto
       finally{if(alive){setBusy(false);if(seconds<=86400)timer=window.setTimeout(load,60000)}}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer)};
-  },[api,query,revision,seconds]);
+  },[active,api,query,revision,seconds]);
   const chart=useMemo(()=>{
     if(!data)return null;
     const points=data.buckets;

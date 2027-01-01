@@ -2,6 +2,21 @@
 
 This candidate extends the device-monitoring release. It remains entirely passive: no messages are sent to the Zigbee network. It uses the same capture process, capture SQLite database, separate alert SQLite database, API and Docker Compose arrangement.
 
+## Tabbed dashboard update
+
+The dashboard now has six primary tabs and sixteen views. Every existing
+panel, chart and all 24 original sortable tables remain available (25
+including Foreign devices); the compact
+Overview links to the full details. See the [complete panel map](HISTORICAL_DASHBOARD.md#tabbed-dashboard).
+The layout-only update did not require a backend rebuild. The new
+Foreign devices view adds a passive API and additive packet columns.
+For the foreign-device update, restart the single capture supervisor
+with the updated source so it can migrate SQLite and record IEEE and
+identity evidence. Rebuild API and web (`docker compose up -d --build api web`).
+Existing database and PCAP retention, decoder definitions and MQTT remain
+unchanged. See [Foreign devices](../README.md#foreign-devices) for the optional
+offline IEEE manufacturer lookup and limitations.
+
 ## Upgrade
 
 1. Stop the old capture supervisor. Back up the capture and alert databases using the existing backup procedure. Keep the prior source and config files.

@@ -38,7 +38,7 @@ test("all dashboard tables use shared sorting and annotate data cells",()=>{
     }
     walk(ast);
   }
-  assert.equal(count,24);
+  assert.equal(count,25);
 });
 test("fragment columns render every sortable header and matching cells",()=>{
   const React=require("react");

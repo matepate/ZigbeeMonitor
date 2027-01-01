@@ -1,3 +1,4 @@
+import {useViewActive} from "./DashboardTabs";
 import {SESSION_RANGES,refreshInterval} from "./historyRanges";
 import SortableTable from "./SortableTable";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -69,6 +70,7 @@ function HistoryChart({option,height}:{option:any;height:number}){
 }
 
 function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:number;request:HistoryRequest|null}){
+  const active=useViewActive();
   const [session,setSession]=useState<number|0>(0);
   const [sessions,setSessions]=useState<Session[]>([]);
   const [choices,setChoices]=useState<Device[]>([]);
@@ -89,6 +91,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
   },[request]);
 
   useEffect(()=>{
+    if(!active)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();
     async function load(){
       try{
@@ -100,9 +103,10 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
       finally{if(alive)timer=window.setTimeout(load,30000);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,liveSessionId]);
+  },[active,api,liveSessionId]);
 
   useEffect(()=>{
+    if(!active)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();
     setChoices([]);
     async function load(){
@@ -115,7 +119,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
       finally{if(alive&&!session)timer=window.setTimeout(load,30000);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,sid,session]);
+  },[active,api,sid,session]);
 
   const query=useMemo(()=>{
     const p=new URLSearchParams({device_key:device,window_seconds:String(seconds)});
@@ -125,6 +129,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
   // Keep the other controls on screen while a new query loads; do not show
   // quality from a different selected session/device.
   useEffect(()=>{
+    if(!active)return;
     if(!device)return;
     let alive=true,timer:number|undefined;const abort=new AbortController();
     setError("");
@@ -138,7 +143,7 @@ function DeviceHistory({api,liveSessionId,request}:{api:string;liveSessionId?:nu
       finally{const interval=refreshInterval(seconds,15000);if(alive&&interval!==null&&(!session||session===liveSessionId))timer=window.setTimeout(load,interval);}
     }
     void load();return()=>{alive=false;abort.abort();window.clearTimeout(timer);};
-  },[api,query,device,session,liveSessionId,rangeRevision]);
+  },[active,api,query,device,session,liveSessionId,rangeRevision]);
 
   const effectivePeer=peer??data?.peers[0]?.address;
   const peerInfo=data?.peers.find(p=>p.address===effectivePeer);

@@ -9,8 +9,12 @@ import CommunicationGraph from "./CommunicationGraph";
 import RoutingTopology from "./RoutingTopology";
 import DeviceHistory, { HistoryRequest } from "./DeviceHistory";
 import NetworkHealth from "./NetworkHealth";
-import NetworkAlerts from "./NetworkAlerts";
-import {StoragePanel,DeviceMonitor} from "./MonitoringPanels";
+import NetworkAlerts, {useAlertMonitor} from "./NetworkAlerts";
+import {StoragePanel,DeviceMonitor,useDeviceMonitoring} from "./MonitoringPanels";
+import DashboardOverview from "./DashboardOverview";
+import ForeignDevices from "./ForeignDevices";
+import {DashboardNavigation,DashboardPanes,useDashboardTabs} from "./DashboardTabs";
+import type {ViewId} from "./dashboardViews";
 
 type AnyRow = Record<string, any>;
 type Status = AnyRow & { capture?: string; packet_count?: number; malformed?: number; truncated?: number; expert?: number; fcs_status_present?: number };
@@ -38,11 +42,15 @@ export default function App() {
   const [filter, setFilter] = useState("");
   const [selectedDevice, setSelectedDevice] = useState("");
   const [historyRequest,setHistoryRequest]=useState<HistoryRequest|null>(null);
+  const tabs=useDashboardTabs();
+  const {navigate}=tabs;
+  const alerts=useAlertMonitor(API);
+  const battery=useDeviceMonitoring(API,tabs.location.view==="overview"||tabs.location.view==="devices/battery");
   const openHistory=useCallback((key:string,peer?:number,windowSeconds?:number,sessionId?:number)=>{
     setHistoryRequest(old=>({device:key,peer,windowSeconds,sessionId,nonce:(old?.nonce||0)+1}));
-    document.getElementById("device-history")?.scrollIntoView({behavior:"smooth",block:"start"});
-  },[]);
-  const openDevice = useCallback((key:string)=>{setSelectedDevice(key);document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}, []);
+    navigate("devices/history","device-history");
+  },[navigate]);
+  const openDevice = useCallback((key:string)=>{setSelectedDevice(key);navigate("devices/messages","device-messages");},[navigate]);
   const wsRef = useRef<WebSocket | null>(null);
 
   const refresh = useCallback(async () => {
@@ -103,31 +111,12 @@ export default function App() {
     ["Incorrect FCS", Number(status.fcs_status_present || 0) > 0 ? status.incorrect_fcs : "N/A", "Explicit invalid IEEE 802.15.4 FCS reports; N/A when the capture provides no FCS status."]
   ] as const;
 
-  return <main className="shell">
-    <header className="topbar"><div><div className="eyebrow">IEEE 802.15.4 · ZIGBEE</div><h1>Zigbee Monitor</h1><p>Live radio traffic and network health</p></div>
-      <div className="connection"><span className={`dot ${connected ? "on" : ""}`}/><span>{connected ? "LIVE STREAM" : "RECONNECTING"}</span><small>API: {status.capture || "unknown"}</small></div>
-    </header>
-    {status.session?.retained_from != null && <div className="alert">Packet history was pruned by retention. Available evidence starts {new Date(Number(status.session.retained_from)*1000).toLocaleString()}. Counts reflect retained packets.</div>}
-    {apiError && <div className="alert">API connection issue: {apiError}. Check that the FastAPI service is running.</div>}
-    <section className="metrics">
-      <Metric label="Packets retained" value={fmt(status.packet_count ?? 0)} sub={`Last packet ${time(status.last_packet_at)}`}/>
-      <Metric label="Networks seen" value={networks.length} sub="PAN ID / EPID groups"/>
-      <Metric label="Devices resolved" value={devices.length} sub="Cross-layer device identities"/>
-      <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
-    </section>
-    <TrafficHistory api={API}/>
-    <ActivityHistory api={API}/>
-    <TrafficPatterns api={API}/>
-    <NetworkAlerts api={API} onOpenHistory={openHistory}/>
-    <AlertHistory api={API} onOpenHistory={openHistory}/>
-    <StoragePanel api={API}/>
-    <DeviceMonitor api={API} onOpenHistory={openHistory}/>
-    <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>
-    <Panel title="Error and diagnostic counters" note="Counts for the current capture session">
-        <div className="error-grid">{errorStats.map(([label,value,desc]) => <div className="error-item" key={label}><div className="error-number">{value === undefined || value === null || value === "N/A" ? "N/A" : Number(value).toLocaleString()}</div><strong>{label}</strong><small>{desc}</small></div>)}</div>
-        <div className="footnote">FCS status present does not mean FCS invalid. Capture-drop statistics are not currently exposed by this API.</div>
-    </Panel>
-    <Panel title="Channel airtime" note="Live rolling 60-second channel utilization · source frames counted once">
+  // Every original panel is mounted in exactly one destination. Overview uses
+  // shared live snapshots rather than duplicating the full diagnostics tables.
+  const views:Record<ViewId,React.ReactNode>={
+    "overview":<DashboardOverview status={status} networks={networks} devices={devices} packets={packets} airtime={airtime} alerts={alerts} battery={battery} onNavigate={navigate}/>,
+    "traffic/live":<>
+      <Panel id="channel-airtime" title="Channel airtime" note="Live rolling 60-second channel utilization · source frames counted once">
         <div className="airtime-summary">
           <div><span>Total observed airtime</span><strong>{airtime.total_utilization_pct == null ? "—" : fmt(airtime.total_utilization_pct)+"%"}</strong><small>{fmt(airtime.total_airtime_ms ?? 0)} ms in the last {fmt(airtime.effective_window_seconds ?? airtime.window_seconds ?? 60)} s</small></div>
           <div><span>Frames in window</span><strong>{fmt(airtime.sampled_packets ?? 0)}</strong><small>Frames with a decoded length</small></div>
@@ -144,34 +133,65 @@ export default function App() {
         </div>
         <div className="footnote">Estimate assumes 2.4 GHz IEEE 802.15.4 at 250 kbit/s and adds 6 PHY bytes to each captured frame length. It excludes unobserved traffic, CSMA backoff, acknowledgements not captured, retries not visible to the sniffer, and interference. Device attribution is by source address; unresolved sources are grouped separately.</div>
     </Panel>
-    <section className="grid-two network-device-grid">
-      <Panel title="Networks" note="Observed PAN / Extended PAN combinations">
-        <div className="table-wrap"><SortableTable><thead><tr><th>PAN ID</th><th>Extended PAN ID</th><th>Coordinator</th><th>Packets</th><th>Last seen</th></tr></thead><tbody>
-          {networks.map((n,i)=><tr key={`${n.epid}-${n.pan_id}-${i}`}><td data-sort-value={n.pan_id} className="mono">{fmt(n.pan_id)}</td><td data-sort-value={n.epid} className="mono">{fmt(n.epid)}</td><td data-sort-value={n.coordinator_name}>{n.coordinator_name || "—"}<small className="subline mono">NWK 0x0000</small></td><td data-sort-value={n.packets}>{fmt(n.packets)}</td><td data-sort-value={n.last_seen}>{time(n.last_seen)}</td></tr>)}
-          {!networks.length && <Empty cols={5}/>}
-        </tbody></SortableTable></div>
-      </Panel>
-      <Panel title="Most active devices" note="Source + destination endpoint appearances; not unique packet counts">
+      <Panel id="most-active-devices" title="Most active devices" note="Source + destination endpoint appearances; not unique packet counts">
         <div className="table-wrap"><SortableTable><thead><tr><th>Device</th><th>Status</th><th>Endpoints</th><th>NWK</th><th>WPAN</th></tr></thead><tbody>
-          {devices.slice(0,12).map((d,i)=><tr key={d.device_key || i}><td data-sort-value={d.name || d.device_key}><button className="device-link" onClick={()=>{setSelectedDevice(d.device_key); document.getElementById("device-messages")?.scrollIntoView({behavior:"smooth",block:"start"});}}>{fmt(d.name || d.device_key)}</button><small className="subline mono">{fmt(d.device_key)}</small></td><td data-sort-value={d.status}><span className={`tag ${d.status || ""}`}>{fmt(d.status)}</span></td><td data-sort-value={d.packet_count}>{fmt(d.packet_count)}</td><td data-sort-value={d.nwk_packets}>{fmt(d.nwk_packets)}</td><td data-sort-value={d.wpan_short_packets}>{fmt(d.wpan_short_packets)}</td></tr>)}
+          {devices.slice(0,12).map((d,i)=><tr key={d.device_key || i}><td data-sort-value={d.name || d.device_key}><button className="device-link" onClick={()=>openDevice(d.device_key)}>{fmt(d.name || d.device_key)}</button><small className="subline mono">{fmt(d.device_key)}</small></td><td data-sort-value={d.status}><span className={`tag ${d.status || ""}`}>{fmt(d.status)}</span></td><td data-sort-value={d.packet_count}>{fmt(d.packet_count)}</td><td data-sort-value={d.nwk_packets}>{fmt(d.nwk_packets)}</td><td data-sort-value={d.wpan_short_packets}>{fmt(d.wpan_short_packets)}</td></tr>)}
           {!devices.length && <Empty cols={5}/>}
         </tbody></SortableTable></div>
       </Panel>
-    </section>
-    <RoutingTopology api={API} sessionId={status.session?.id} onOpenDevice={openDevice} onOpenHistory={openHistory}/>
-    <DeviceHistory api={API} liveSessionId={status.session?.id} request={historyRequest}/>
-    <CommunicationGraph api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>
-    <DeviceMessages api={API} devices={deviceChoices} selected={selectedDevice} onSelect={setSelectedDevice} sessionId={status.session?.id} onOpenHistory={openHistory}/>
-    <Panel title="Recent packets" note="Newest first · live events appended through WebSocket">
+    </>,
+    "traffic/history":<><TrafficHistory api={API}/><ActivityHistory api={API}/></>,
+    "traffic/patterns":<TrafficPatterns api={API}/>,
+    "traffic/packets":<Panel id="recent-packets" title="Recent packets" note="Newest first · live events appended through WebSocket">
       <div className="table-tools"><input value={filter} onChange={e=>setFilter(e.target.value)} placeholder="Filter address, device, PAN, message…"/><span>{filteredPackets.length} shown</span></div>
       <div className="table-wrap packet-table"><SortableTable><thead><tr><th>Time</th><th>Frame</th><th>Network</th><th>Source</th><th>Destination</th><th>Protocol / message</th><th>Length</th><th>Flags</th></tr></thead><tbody>
         {filteredPackets.map((p,i)=><tr key={p.id || i}><td data-sort-value={p.timestamp}>{time(p.timestamp)}</td><td data-sort-value={p.frame_number}>{fmt(p.frame_number)}</td><td data-sort-value={p.pan_id} className="mono">{fmt(p.pan_id)}</td><td data-sort-value={p.src_name || String(p.src_nwk ?? p.src_mac16 ?? "")}>{fmt(p.src_name || p.src_nwk || p.src_mac16)}<small className="subline">{fmt(p.src_status)}</small></td><td data-sort-value={p.dst_name || String(p.dst_nwk ?? p.dst_mac16 ?? "")}>{fmt(p.dst_name || p.dst_nwk || p.dst_mac16)}<small className="subline">{fmt(p.dst_status)}</small></td><td data-sort-value={p.message_type || p.protocols || p.nwk_frame_type}>{fmt(p.message_type || p.protocols || p.nwk_frame_type)}<small className="subline">{[p.cluster_name,p.attribute_ids ? `Attributes ${p.attribute_ids}` : null,p.message_type ? p.protocols : null].filter(Boolean).join(" · ") || ""}</small></td><td data-sort-value={p.frame_length}>{fmt(p.frame_length)}</td><td data-sort-value={[p.is_malformed && "Malformed",p.is_truncated && "Truncated",p.has_expert_info && "Expert"].filter(Boolean).join(" · ")}>{[p.is_malformed && "Malformed",p.is_truncated && "Truncated",p.has_expert_info && "Expert"].filter(Boolean).join(" · ") || "—"}</td></tr>)}
         {!filteredPackets.length && <Empty cols={8}/>}
       </tbody></SortableTable></div>
+    </Panel>,
+    "networks/health":<>
+      <Panel id="known-networks" title="Networks" note="Observed PAN / Extended PAN combinations">
+        <div className="table-wrap"><SortableTable><thead><tr><th>PAN ID</th><th>Extended PAN ID</th><th>Coordinator</th><th>Packets</th><th>Last seen</th></tr></thead><tbody>
+          {networks.map((n,i)=><tr key={`${n.epid}-${n.pan_id}-${i}`}><td data-sort-value={n.pan_id} className="mono">{fmt(n.pan_id)}</td><td data-sort-value={n.epid} className="mono">{fmt(n.epid)}</td><td data-sort-value={n.coordinator_name}>{n.coordinator_name || "—"}<small className="subline mono">NWK 0x0000</small></td><td data-sort-value={n.packets}>{fmt(n.packets)}</td><td data-sort-value={n.last_seen}>{time(n.last_seen)}</td></tr>)}
+          {!networks.length && <Empty cols={5}/>}
+        </tbody></SortableTable></div>
+      </Panel>
+      <NetworkHealth api={API} liveSessionId={status.session?.id} onOpenHistory={openHistory}/>
+    </>,
+    "networks/routing":<RoutingTopology api={API} sessionId={status.session?.id} onOpenDevice={openDevice} onOpenHistory={openHistory}/>,
+    "networks/communication":<CommunicationGraph api={API} sessionId={status.session?.id} onOpenDevice={openDevice}/>,
+    "devices/battery":<DeviceMonitor api={API} snapshot={battery} onOpenHistory={openHistory}/>,
+    "devices/history":<DeviceHistory api={API} liveSessionId={status.session?.id} request={historyRequest}/>,
+    "devices/messages":<DeviceMessages api={API} devices={deviceChoices} selected={selectedDevice} onSelect={setSelectedDevice} sessionId={status.session?.id} onOpenHistory={openHistory}/>,
+    "devices/foreign":<ForeignDevices api={API}/>,
+    "alerts/active":<NetworkAlerts monitor={alerts} onOpenHistory={openHistory}/>,
+    "alerts/history":<AlertHistory api={API} onOpenHistory={openHistory}/>,
+    "system/capture":<>
+      <section className="metrics capture-metrics">
+        <Metric label="Capture channel" value={fmt(status.session?.channel)} sub={`Capture ${status.capture || "unknown"}`}/>
+        <Metric label="Capture session" value={fmt(status.session?.id)} sub={`Last packet ${time(status.last_packet_at)}`}/>
+        <Metric label="WebSocket" value={connected?"Connected":"Reconnecting"} sub="Live packet stream"/>
+        <Metric label="Packets retained" value={fmt(status.packet_count)} sub="Latest session"/>
+      </section>
+      <Panel id="capture-diagnostics" title="Error and diagnostic counters" note="Counts for the current capture session">
+        <div className="error-grid">{errorStats.map(([label,value,desc]) => <div className="error-item" key={label}><div className="error-number">{value === undefined || value === null || value === "N/A" ? "N/A" : Number(value).toLocaleString()}</div><strong>{label}</strong><small>{desc}</small></div>)}</div>
+        <div className="footnote">FCS status present does not mean FCS invalid. Capture-drop statistics are not currently exposed by this API.</div>
     </Panel>
+    </>,
+    "system/storage":<StoragePanel api={API}/>,
+  };
+
+  return <main className="shell">
+    <header className="topbar"><div><div className="eyebrow">IEEE 802.15.4 · ZIGBEE</div><h1>Zigbee Monitor</h1><p>Live radio traffic and network health</p></div>
+      <div className="connection"><span className={`dot ${connected ? "on" : ""}`}/><span>{connected ? "LIVE STREAM" : "RECONNECTING"}</span><small>Capture: {status.capture || "unknown"} · Channel {fmt(status.session?.channel)}</small></div>
+    </header>
+    {status.session?.retained_from != null && <div className="alert">Packet history was pruned by retention. Available evidence starts {new Date(Number(status.session.retained_from)*1000).toLocaleString()}. Counts reflect retained packets.</div>}
+    {apiError && <div className="alert">API connection issue: {apiError}. Check that the FastAPI service is running.</div>}
+    <DashboardNavigation tabs={tabs} activeAlerts={alerts.error||alerts.data?.monitor.status==="error"?null:alerts.data?.active_count??null}/>
+    <DashboardPanes tabs={tabs} views={views}/>
     <footer>Dashboard reads the existing SQLite-backed API. Capture remains owned by the separate capture supervisor.</footer>
   </main>;
 }
 function Metric({label,value,sub}:{label:string;value:React.ReactNode;sub:string}) { return <div className="metric"><span>{label}</span><strong>{value}</strong><small>{sub}</small></div>; }
-function Panel({title,note,children}:{title:string;note:string;children:React.ReactNode}) { return <section className="panel"><div className="panel-head"><div><h2>{title}</h2><p>{note}</p></div></div>{children}</section>; }
+function Panel({id,title,note,children}:{id:string;title:string;note:string;children:React.ReactNode}) { return <section className="panel" id={id}><div className="panel-head"><div><h2>{title}</h2><p>{note}</p></div></div>{children}</section>; }
 function Empty({cols}:{cols:number}) { return <tr><td colSpan={cols} className="empty">No data available yet</td></tr>; }
